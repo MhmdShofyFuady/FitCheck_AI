@@ -15,12 +15,14 @@ import {
   ArrowLeft,
   ChevronDown,
   EllipsisVertical,
+  RefreshCw,
   SlidersHorizontal,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { TryOnStackParamList } from '../navigation/types';
-import { FitLabel, StretchType } from '../utils/estimator';
+import { buildTryOnPrompt, FitLabel, StretchType } from '../utils/estimator';
+import { generateVirtualTryOn } from '../utils/tryonApi';
 import { CircleButton, Pill, TopBar } from '../components/ui';
 import { theme } from '../theme';
 
@@ -28,22 +30,25 @@ type Props = NativeStackScreenProps<TryOnStackParamList, 'Result'>;
 
 const FIT_VERDICT: Record<
   FitLabel,
-  { title: string; subtitle: string; tag: string }
+  { title: string; subtitle: string; tag: string; overlayScale: number }
 > = {
   snug: {
     title: 'Snug Fit (Ketat)',
     subtitle: 'Kaos menempel mengikuti lekuk dada dengan ruang minimal.',
     tag: 'Snug Fit',
+    overlayScale: 0.92,
   },
   regular: {
     title: 'Regular Fit (Pas Ideal)',
     subtitle: 'Kelonggaran dada seimbang dan nyaman untuk bergerak harian.',
     tag: 'Regular Fit',
+    overlayScale: 1.0,
   },
   loose: {
     title: 'Loose Fit (Oversized)',
     subtitle: 'Ruang ekstra lega di area dada dengan siluet santai.',
     tag: 'Loose Fit',
+    overlayScale: 1.12,
   },
 };
 
@@ -63,15 +68,23 @@ export default function ResultScreen({ route, navigation }: Props) {
     garment,
     fitResult,
     resultImageUri,
+    jobId,
+    aiError,
   } = route.params;
 
   const insets = useSafeAreaInsets();
   const verdict = FIT_VERDICT[fitResult.fit_label];
 
-  const primaryUri = resultImageUri ?? personPhotoUri;
+  const [generatedUri, setGeneratedUri] = useState<string | undefined>(resultImageUri);
+  const [lastAiError, setLastAiError] = useState<string | undefined>(aiError);
+  const [retryingAi, setRetryingAi] = useState(false);
+
   const [selectedSlot, setSelectedSlot] = useState<'result' | 'person' | 'garment'>('result');
   const [zoomIndex, setZoomIndex] = useState(1);
   const [showFitSheet, setShowFitSheet] = useState(false);
+
+  const primaryUri = generatedUri ?? personPhotoUri;
+  const isCompositeFallback = selectedSlot === 'result' && !generatedUri;
 
   const zoom = ZOOM_STEPS[zoomIndex] ?? 1;
   const activeImageUri =
@@ -85,24 +98,67 @@ export default function ResultScreen({ route, navigation }: Props) {
     setZoomIndex((prev) => (prev + 1) % ZOOM_STEPS.length);
   };
 
+  const handleRetryAi = async () => {
+    if (retryingAi) return;
+    setRetryingAi(true);
+    try {
+      const prompt = buildTryOnPrompt(fitResult);
+      const outcome = await generateVirtualTryOn({
+        personUri: personPhotoUri,
+        garmentUri: garmentPhotoUri,
+        prompt,
+        jobId,
+      });
+
+      if (outcome.resultUrl) {
+        setGeneratedUri(outcome.resultUrl);
+        setLastAiError(undefined);
+        setSelectedSlot('result');
+      } else {
+        setLastAiError(outcome.errorMessage);
+        Alert.alert(
+          'Status Server AI',
+          outcome.errorMessage ||
+            'Server AI publik (Hugging Face IDM-VTON) sedang antre penuh. Sementara menampilkan simulasi komposit kaos pada tubuh Anda.'
+        );
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menghubungi server AI';
+      setLastAiError(msg);
+      Alert.alert('Gagal Generate AI', msg);
+    } finally {
+      setRetryingAi(false);
+    }
+  };
+
   const easePrefix = fitResult.chest_ease_cm >= 0 ? '+' : '';
 
   return (
     <View style={styles.screen}>
-      <ScrollView
-        contentContainerStyle={styles.stageScroll}
-        maximumZoomScale={2.5}
-        minimumZoomScale={0.5}
-        showsHorizontalScrollIndicator={false}
-        showsVerticalScrollIndicator={false}
-        centerContent
-      >
-        <Image
-          source={{ uri: activeImageUri }}
-          style={[styles.stageImage, { transform: [{ scale: zoom }] }]}
-          resizeMode="cover"
-        />
-      </ScrollView>
+      <View style={StyleSheet.absoluteFill}>
+        <View style={[styles.stageCanvas, { transform: [{ scale: zoom }] }]}>
+          <Image
+            source={{ uri: activeImageUri }}
+            style={styles.stageImage}
+            resizeMode="cover"
+          />
+          {isCompositeFallback ? (
+            <View
+              pointerEvents="none"
+              style={[
+                styles.compositeOverlay,
+                { transform: [{ scale: verdict.overlayScale }] },
+              ]}
+            >
+              <Image
+                source={{ uri: garmentPhotoUri }}
+                style={styles.compositeGarmentImage}
+                resizeMode="contain"
+              />
+            </View>
+          ) : null}
+        </View>
+      </View>
 
       <LinearGradient
         colors={['rgba(218, 218, 220, 0)', theme.colors.stage]}
@@ -159,6 +215,29 @@ export default function ResultScreen({ route, navigation }: Props) {
           { paddingBottom: Math.max(insets.bottom + 10, 22) },
         ]}
       >
+        {!generatedUri ? (
+          <View style={styles.aiNoticeRow}>
+            <Pressable
+              style={styles.aiNoticeBanner}
+              onPress={() => {
+                if (lastAiError) {
+                  Alert.alert('Info Server AI', lastAiError);
+                }
+              }}
+            >
+              <Text style={styles.aiNoticeText} numberOfLines={1}>
+                Mode Simulasi Komposit · Ketuk Generate AI untuk render penuh
+              </Text>
+            </Pressable>
+            <Pill
+              label="Generate AI"
+              icon={RefreshCw}
+              loading={retryingAi}
+              onPress={handleRetryAi}
+            />
+          </View>
+        ) : null}
+
         <View style={styles.controlsRow}>
           <Pill
             label={`${verdict.tag} · ${easePrefix}${fitResult.chest_ease_cm} cm`}
@@ -178,7 +257,11 @@ export default function ResultScreen({ route, navigation }: Props) {
           contentContainerStyle={styles.carousel}
         >
           {[
-            { key: 'result' as const, uri: primaryUri, label: 'Hasil AI' },
+            {
+              key: 'result' as const,
+              uri: primaryUri,
+              label: generatedUri ? 'Hasil AI' : 'Simulasi',
+            },
             { key: 'person' as const, uri: personPhotoUri, label: 'Tubuh' },
             { key: 'garment' as const, uri: garmentPhotoUri, label: 'Kaos' },
           ].map((slot) => {
@@ -194,6 +277,9 @@ export default function ResultScreen({ route, navigation }: Props) {
                   style={[styles.tileImage, !active && styles.tileImageMuted]}
                   resizeMode="cover"
                 />
+                <View style={styles.tileBadge}>
+                  <Text style={styles.tileBadgeText}>{slot.label}</Text>
+                </View>
               </Pressable>
             );
           })}
@@ -312,9 +398,28 @@ const styles = StyleSheet.create({
   stageScroll: {
     flexGrow: 1,
   },
+  stageCanvas: {
+    width: '100%',
+    height: '100%',
+  },
   stageImage: {
     width: '100%',
     height: '100%',
+  },
+  compositeOverlay: {
+    position: 'absolute',
+    top: '21%',
+    left: '17%',
+    right: '17%',
+    height: '38%',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  compositeGarmentImage: {
+    width: '100%',
+    height: '100%',
+    opacity: 0.92,
+    borderRadius: 16,
   },
   bottomFade: {
     position: 'absolute',
@@ -377,7 +482,26 @@ const styles = StyleSheet.create({
     left: 0,
     right: 0,
     bottom: 0,
-    gap: 12,
+    gap: 10,
+  },
+  aiNoticeRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: 16,
+  },
+  aiNoticeBanner: {
+    flex: 1,
+    backgroundColor: theme.colors.glassStrong,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 14,
+  },
+  aiNoticeText: {
+    fontFamily: theme.font,
+    fontSize: 11,
+    fontWeight: '500',
+    color: theme.colors.inkSoft,
   },
   controlsRow: {
     flexDirection: 'row',
@@ -409,6 +533,22 @@ const styles = StyleSheet.create({
   },
   tileImageMuted: {
     opacity: 0.65,
+  },
+  tileBadge: {
+    position: 'absolute',
+    bottom: 6,
+    left: 6,
+    right: 6,
+    backgroundColor: 'rgba(255, 255, 255, 0.86)',
+    borderRadius: 8,
+    paddingVertical: 2,
+    alignItems: 'center',
+  },
+  tileBadgeText: {
+    fontFamily: theme.font,
+    fontSize: 10,
+    fontWeight: '600',
+    color: theme.colors.ink,
   },
   saveCollectionBtn: {
     marginHorizontal: 16,

@@ -24,6 +24,21 @@
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "plugins": [
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Izinkan FitCheck AI mengakses galeri untuk memilih foto tubuh dan pakaian.",
+          "cameraPermission": "Izinkan FitCheck AI mengakses kamera untuk mengambil foto tubuh dan pakaian."
+        }
+      ],
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Izinkan FitCheck AI mengakses kamera untuk menampilkan frame pemandu foto tubuh dan pakaian."
+        }
+      ]
+    ]
   }
 }

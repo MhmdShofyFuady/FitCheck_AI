@@ -22,6 +22,7 @@ import {
 } from '../utils/estimator';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import { generateVirtualTryOn, uploadPhotoToSupabase } from '../utils/tryonApi';
 import { CircleButton, Pill, TopBar } from '../components/ui';
 import { theme } from '../theme';
 
@@ -186,6 +187,7 @@ export default function SizeInputScreen({ route, navigation }: Props) {
     const tryOnPrompt = buildTryOnPrompt(fitResult);
     let createdJobId: string | undefined;
     let resultImageUri: string | undefined;
+    let aiError: string | undefined;
 
     setSubmitting(true);
     try {
@@ -200,25 +202,20 @@ export default function SizeInputScreen({ route, navigation }: Props) {
         })
       ).catch(() => {});
 
+      let personImagePath: string | undefined;
+      let garmentImagePath: string | undefined;
+
       if (user && !isDemo && isSupabaseConfigured) {
         const ts = Date.now();
-        const personImagePath = `${user.id}/person-${ts}.jpg`;
-        const garmentImagePath =
+        personImagePath = `${user.id}/person-${ts}.jpg`;
+        garmentImagePath =
           garmentPreset?.image_path ?? `${user.id}/garment-${ts}.jpg`;
 
-        const uploadPhoto = async (uri: string, storagePath: string) => {
-          const res = await fetch(uri);
-          const blob = await res.blob();
-          await supabase.storage
-            .from('tryon-photos')
-            .upload(storagePath, blob, { contentType: 'image/jpeg', upsert: true });
-        };
-
         await Promise.all([
-          uploadPhoto(personPhotoUri, personImagePath),
+          uploadPhotoToSupabase(personPhotoUri, personImagePath),
           garmentPreset?.image_path
-            ? Promise.resolve()
-            : uploadPhoto(garmentPhotoUri, garmentImagePath),
+            ? Promise.resolve(true)
+            : uploadPhotoToSupabase(garmentPhotoUri, garmentImagePath),
         ]).catch(() => {});
 
         await supabase.from('profiles').upsert({
@@ -247,7 +244,7 @@ export default function SizeInputScreen({ route, navigation }: Props) {
           .from('tryon_jobs')
           .insert({
             user_id: user.id,
-            status: 'queued',
+            status: 'processing',
             person_image_path: personImagePath,
             garment_image_path: garmentImagePath,
           })
@@ -263,26 +260,44 @@ export default function SizeInputScreen({ route, navigation }: Props) {
           fit_label: fitResult.fit_label,
           warnings: fitResult.warnings,
         });
+      }
 
-        if (createdJobId) {
-          const { data: fnData } = await supabase.functions
-            .invoke('process-tryon', {
-              body: {
-                job_id: createdJobId,
-                person_image_path: personImagePath,
-                garment_image_path: garmentImagePath,
-                prompt: tryOnPrompt,
-              },
-            })
-            .catch(() => ({ data: null }));
+      // Jalankan AI Virtual Try-On (berfungsi di Mode Demo maupun Akun Supabase)
+      const aiOutcome = await generateVirtualTryOn({
+        personUri: personPhotoUri,
+        garmentUri: garmentPhotoUri,
+        prompt: tryOnPrompt,
+        jobId: createdJobId,
+        personStoragePath: personImagePath,
+        garmentStoragePath: garmentImagePath,
+      });
 
-          if (!resultImageUri && fnData?.result_url) {
-            resultImageUri = fnData.result_url;
+      if (aiOutcome.resultUrl) {
+        resultImageUri = aiOutcome.resultUrl;
+
+        // Jika login Supabase, simpan hasil gambar AI ke bucket `tryon-photos` agar muncul di Lemari
+        if (user && !isDemo && isSupabaseConfigured && createdJobId) {
+          const resultStoragePath = `${user.id}/results/${createdJobId}.jpg`;
+          const uploaded = await uploadPhotoToSupabase(
+            aiOutcome.resultUrl,
+            resultStoragePath
+          );
+          if (uploaded) {
+            await supabase
+              .from('tryon_jobs')
+              .update({
+                status: 'done',
+                result_image_path: resultStoragePath,
+                updated_at: new Date().toISOString(),
+              })
+              .eq('id', createdJobId);
           }
         }
+      } else if (aiOutcome.errorMessage) {
+        aiError = aiOutcome.errorMessage;
       }
-    } catch {
-      // Tetap lanjutkan ke layar hasil meski koneksi gagal
+    } catch (err) {
+      aiError = err instanceof Error ? err.message : 'Gagal menghubungi server AI';
     } finally {
       setSubmitting(false);
     }
@@ -295,6 +310,7 @@ export default function SizeInputScreen({ route, navigation }: Props) {
       fitResult,
       resultImageUri,
       jobId: createdJobId,
+      aiError,
     });
   };
 

@@ -16,12 +16,12 @@ export type GlassVariant =
 export interface GlassPreset {
   intensity: number;
   tint:
-    | 'systemChromeMaterialDark'
-    | 'systemMaterialDark'
-    | 'systemThinMaterialDark'
-    | 'systemChromeMaterialLight'
-    | 'dark'
-    | 'light';
+  | 'systemChromeMaterialDark'
+  | 'systemMaterialDark'
+  | 'systemThinMaterialDark'
+  | 'systemChromeMaterialLight'
+  | 'dark'
+  | 'light';
   backgroundColor: string;
   borderColor: string;
 }

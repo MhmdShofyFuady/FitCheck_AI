@@ -25,6 +25,7 @@ export type TryOnStackParamList = {
     fitResult: FitCalculationResult;
     resultImageUri?: string;
     jobId?: string;
+    aiError?: string;
   };
 };
 
