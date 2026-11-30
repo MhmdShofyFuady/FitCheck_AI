@@ -1,10 +1,105 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
 import { supabase } from '../lib/supabase';
+
+export const HF_TOKEN_STORAGE_KEY = '@fitcheck_hf_token';
 
 const VTON_SPACES = [
   'https://yisol-idm-vton.hf.space',
   'https://nymbo-virtual-try-on.hf.space',
 ];
+
+export interface HfQuotaStatus {
+  hasToken: boolean;
+  username?: string;
+  planLabel: string;
+  quotaEstimate: string;
+  spaceStage: string;
+  tokenError?: string;
+}
+
+export async function getEffectiveHfToken(): Promise<string | undefined> {
+  try {
+    const saved = await AsyncStorage.getItem(HF_TOKEN_STORAGE_KEY);
+    if (saved && saved.trim()) {
+      return saved.trim();
+    }
+  } catch {}
+  return process.env.EXPO_PUBLIC_HF_TOKEN || undefined;
+}
+
+export async function saveCustomHfToken(token: string): Promise<void> {
+  const trimmed = token.trim();
+  if (!trimmed) {
+    await AsyncStorage.removeItem(HF_TOKEN_STORAGE_KEY);
+  } else {
+    await AsyncStorage.setItem(HF_TOKEN_STORAGE_KEY, trimmed);
+  }
+}
+
+export async function checkHuggingFaceStatus(
+  overrideToken?: string
+): Promise<HfQuotaStatus> {
+  const token =
+    overrideToken !== undefined
+      ? overrideToken.trim() || undefined
+      : await getEffectiveHfToken();
+
+  let spaceStage = 'UNKNOWN';
+  try {
+    const spaceRes = await fetch('https://huggingface.co/api/spaces/yisol/IDM-VTON');
+    if (spaceRes.ok) {
+      const spaceJson = await spaceRes.json();
+      spaceStage = spaceJson?.runtime?.stage || 'RUNNING';
+    }
+  } catch {
+    spaceStage = 'OFFLINE / UNREACHABLE';
+  }
+
+  if (!token) {
+    return {
+      hasToken: false,
+      planLabel: 'Mode Anonim (Tanpa Token HF)',
+      quotaEstimate: '~60 detik GPU/hari (2–3x generate per IP publik)',
+      spaceStage,
+    };
+  }
+
+  try {
+    const whoRes = await fetch('https://huggingface.co/api/whoami-v2', {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!whoRes.ok) {
+      return {
+        hasToken: false,
+        planLabel: 'Token Tidak Valid',
+        quotaEstimate: 'Periksa kembali token hf_... Anda',
+        spaceStage,
+        tokenError: `Token ditolak oleh Hugging Face (${whoRes.status})`,
+      };
+    }
+    const whoJson = await whoRes.json();
+    const username = whoJson?.name || 'User';
+    const isPro = Boolean(whoJson?.isPro);
+
+    return {
+      hasToken: true,
+      username,
+      planLabel: isPro ? `Hugging Face PRO (@${username})` : `Hugging Face FREE (@${username})`,
+      quotaEstimate: isPro
+        ? '~25 menit ZeroGPU/hari + Prioritas Antrean Tinggi'
+        : '~5 menit ZeroGPU/hari (~15–20x generate/hari)',
+      spaceStage,
+    };
+  } catch {
+    return {
+      hasToken: true,
+      planLabel: 'Token Tersimpan (Gagal Cek Jaringan)',
+      quotaEstimate: '~5 menit ZeroGPU/hari',
+      spaceStage,
+    };
+  }
+}
 
 interface GradioFileData {
   path: string;
@@ -224,7 +319,7 @@ export async function generateVirtualTryOn(params: {
   personStoragePath?: string;
   garmentStoragePath?: string;
 }): Promise<{ resultUrl?: string; errorMessage?: string }> {
-  const hfToken = process.env.EXPO_PUBLIC_HF_TOKEN;
+  const hfToken = await getEffectiveHfToken();
   let lastError = '';
 
   // 1. Coba panggil Gradio API langsung pada daftar Space VTON

@@ -130,9 +130,9 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
           />
           {showStageGuide ? (
             <View style={styles.stageGuideOverlay} pointerEvents="none">
-              <Svg width="100%" height="100%" viewBox="0 0 300 440">
+              <Svg width="100%" height="100%" viewBox="0 0 300 400">
                 <Path
-                  d="M 28 54 L 28 22 Q 28 16 34 16 L 66 16 M 234 16 L 266 16 Q 272 16 272 22 L 272 54 M 28 386 L 28 418 Q 28 424 34 424 L 66 424 M 234 424 L 266 424 Q 272 424 272 418 L 272 386"
+                  d="M 28 52 L 28 22 Q 28 16 34 16 L 66 16 M 234 16 L 266 16 Q 272 16 272 22 L 272 52 M 28 348 L 28 378 Q 28 384 34 384 L 66 384 M 234 384 L 266 384 Q 272 384 272 378 L 272 348"
                   stroke="rgba(255, 255, 255, 0.85)"
                   strokeWidth={2.5}
                   fill="none"
@@ -140,15 +140,15 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
                 />
                 <Circle
                   cx="150"
-                  cy="70"
-                  r="26"
+                  cy="86"
+                  r="38"
                   stroke="rgba(255, 255, 255, 0.65)"
                   strokeWidth={1.8}
                   strokeDasharray="5 4"
                   fill="none"
                 />
                 <Path
-                  d="M 136 96 L 136 110 C 112 114, 80 122, 68 148 L 54 256 C 52 266, 66 270, 72 260 L 88 176 L 94 316 L 100 404 L 138 404 L 144 330 L 156 330 L 162 404 L 200 404 L 206 316 L 212 176 L 228 260 C 234 270, 248 266, 246 256 L 232 148 C 220 122, 188 114, 164 110 L 164 96"
+                  d="M 132 124 L 130 144 C 104 148, 66 158, 52 192 L 36 336 C 34 348, 52 352, 58 340 L 76 228 L 82 364 Q 150 370 218 364 L 224 228 L 242 340 C 248 352, 266 348, 264 336 L 248 192 C 234 158, 196 148, 170 144 L 168 124"
                   stroke="rgba(255, 255, 255, 0.65)"
                   strokeWidth={1.8}
                   strokeDasharray="6 4"
@@ -157,10 +157,10 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
                   strokeLinejoin="round"
                 />
                 <Line
-                  x1="88"
-                  y1="184"
-                  x2="212"
-                  y2="184"
+                  x1="78"
+                  y1="246"
+                  x2="222"
+                  y2="246"
                   stroke="rgba(48, 209, 88, 0.85)"
                   strokeWidth={1.6}
                   strokeDasharray="5 4"
@@ -176,7 +176,7 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
         >
           <View style={styles.emptyFrameBox}>
             <Svg width={190} height={220} viewBox="0 0 220 260">
-              {/* Sudut Frame */}
+              {/* Sudut Frame Setengah Badan */}
               <Path
                 d="M 16 40 L 16 18 Q 16 12 22 12 L 44 12 M 176 12 L 198 12 Q 204 12 204 18 L 204 40 M 16 220 L 16 242 Q 16 248 22 248 L 44 248 M 176 248 L 198 248 Q 204 248 204 242 L 204 220"
                 stroke={theme.colors.inkSoft}
@@ -184,18 +184,18 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
                 fill="none"
                 strokeLinecap="round"
               />
-              {/* Siluet Kepala & Bahu/Badan */}
+              {/* Siluet Kepala & Setengah Badan (Tanpa Kaki) */}
               <Circle
                 cx="110"
-                cy="54"
-                r="20"
+                cy="62"
+                r="26"
                 stroke={theme.colors.muted}
                 strokeWidth={1.8}
                 strokeDasharray="5 4"
                 fill="none"
               />
               <Path
-                d="M 98 76 L 98 86 C 78 90, 56 98, 48 118 L 38 192 C 36 200, 48 202, 52 194 L 64 136 L 68 232 L 152 232 L 156 136 L 168 194 C 172 202, 184 200, 182 192 L 172 118 C 164 98, 142 90, 122 86 L 122 76"
+                d="M 97 88 L 96 102 C 74 106, 48 114, 38 138 L 26 224 C 24 232, 38 234, 42 226 L 56 160 L 60 236 Q 110 240 160 236 L 164 160 L 178 226 C 182 234, 196 232, 194 224 L 182 138 C 172 114, 146 106, 124 102 L 123 88"
                 stroke={theme.colors.muted}
                 strokeWidth={1.8}
                 strokeDasharray="5 4"
@@ -204,19 +204,19 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
                 strokeLinejoin="round"
               />
               <Line
-                x1="64"
-                y1="142"
-                x2="156"
-                y2="142"
+                x1="58"
+                y1="170"
+                x2="162"
+                y2="170"
                 stroke={theme.colors.inkSoft}
                 strokeWidth={1.4}
                 strokeDasharray="4 4"
               />
             </Svg>
           </View>
-          <Text style={styles.emptyTitle}>Paskan Tubuh ke Frame</Text>
+          <Text style={styles.emptyTitle}>Frame Setengah Badan</Text>
           <Text style={styles.emptySub}>
-            Ambil foto dengan pemandu siluet tubuh atau pilih dari galeri
+            Posisikan kepala hingga pinggang di dalam frame atau pilih dari galeri
           </Text>
           <View style={styles.stageActions}>
             <Pill

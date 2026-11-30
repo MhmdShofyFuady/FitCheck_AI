@@ -9,9 +9,15 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { LogOut, Pencil, RotateCw, Trash2, X } from 'lucide-react-native';
+import { LogOut, Pencil, RotateCw, Sparkles, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
+import {
+  checkHuggingFaceStatus,
+  getEffectiveHfToken,
+  HfQuotaStatus,
+  saveCustomHfToken,
+} from '../utils/tryonApi';
 import { Pill, TopBar, useDockSpace } from '../components/ui';
 import { theme } from '../theme';
 
@@ -38,6 +44,38 @@ export default function AccountScreen() {
   const [waistCm, setWaistCm] = useState('');
   const [heightCm, setHeightCm] = useState('');
   const [weightKg, setWeightKg] = useState('');
+
+  const [hfTokenInput, setHfTokenInput] = useState('');
+  const [hfStatus, setHfStatus] = useState<HfQuotaStatus | null>(null);
+  const [checkingHf, setCheckingHf] = useState(false);
+
+  const refreshHfQuota = useCallback(async (overrideToken?: string) => {
+    setCheckingHf(true);
+    try {
+      const status = await checkHuggingFaceStatus(overrideToken);
+      setHfStatus(status);
+    } finally {
+      setCheckingHf(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    getEffectiveHfToken().then((t) => {
+      if (t) setHfTokenInput(t);
+    });
+    refreshHfQuota();
+  }, [refreshHfQuota]);
+
+  const handleSaveHfToken = async () => {
+    await saveCustomHfToken(hfTokenInput);
+    await refreshHfQuota(hfTokenInput);
+    Alert.alert(
+      'Status Token Hugging Face',
+      hfTokenInput.trim()
+        ? 'Token berhasil disimpan dan kuota telah diperbarui.'
+        : 'Token dihapus. Aplikasi kembali ke mode anonim.'
+    );
+  };
 
   const syncFormWithProfile = (data: ProfileData | null) => {
     setChestCm(data?.chest_cm != null ? String(data.chest_cm) : '');
@@ -332,6 +370,60 @@ export default function AccountScreen() {
           </View>
         )}
 
+        <Text style={styles.sectionTitle}>Status & Kuota AI (Hugging Face)</Text>
+        <View style={styles.card}>
+          <View style={styles.hfHeaderRow}>
+            <Sparkles size={16} color={theme.colors.ink} strokeWidth={2} />
+            <Text style={styles.hfTitle}>
+              {hfStatus?.planLabel ?? 'Memeriksa status Hugging Face...'}
+            </Text>
+          </View>
+
+          <View style={styles.hfInfoBox}>
+            <Text style={styles.hfMetaLabel}>Estimasi Jatah Kuota ZeroGPU:</Text>
+            <Text style={styles.hfMetaVal}>
+              {hfStatus?.quotaEstimate ?? '-'}
+            </Text>
+            <Text style={styles.hfMetaLabel}>Status Server IDM-VTON:</Text>
+            <Text style={styles.hfMetaVal}>
+              {hfStatus?.spaceStage ?? 'CHECKING'}
+            </Text>
+            {hfStatus?.tokenError ? (
+              <Text style={styles.hfErrorText}>{hfStatus.tokenError}</Text>
+            ) : null}
+          </View>
+
+          <Text style={styles.label}>
+            Token Hugging Face Opsional (hf_...) — Tambah Kuota 5x Lipat
+          </Text>
+          <TextInput
+            style={styles.input}
+            value={hfTokenInput}
+            onChangeText={setHfTokenInput}
+            placeholder="hf_xxxxxxxxxxxxxxxxxxxxxxxx"
+            placeholderTextColor={theme.colors.muted}
+            autoCapitalize="none"
+            secureTextEntry
+          />
+          <View style={styles.row}>
+            <Pill
+              variant="chip"
+              label="Cek Kuota"
+              icon={RotateCw}
+              loading={checkingHf}
+              onPress={() => refreshHfQuota()}
+              style={styles.col}
+            />
+            <Pill
+              variant="primary"
+              label="Simpan Token"
+              loading={checkingHf}
+              onPress={handleSaveHfToken}
+              style={styles.col}
+            />
+          </View>
+        </View>
+
         <View style={styles.actionsStack}>
           <Pill
             variant="chip"
@@ -480,6 +572,44 @@ const styles = StyleSheet.create({
     fontSize: 14,
     lineHeight: 20,
     marginBottom: 6,
+  },
+  hfHeaderRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+  },
+  hfTitle: {
+    fontFamily: theme.font,
+    fontSize: 15,
+    fontWeight: '700',
+    color: theme.colors.ink,
+    flex: 1,
+  },
+  hfInfoBox: {
+    backgroundColor: theme.colors.well,
+    borderRadius: theme.radius.input,
+    padding: 12,
+    gap: 3,
+  },
+  hfMetaLabel: {
+    fontFamily: theme.font,
+    fontSize: 11,
+    fontWeight: '500',
+    color: theme.colors.muted,
+    marginTop: 2,
+  },
+  hfMetaVal: {
+    fontFamily: theme.font,
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.ink,
+  },
+  hfErrorText: {
+    fontFamily: theme.font,
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.danger,
+    marginTop: 4,
   },
   actionsStack: {
     marginTop: 'auto',
