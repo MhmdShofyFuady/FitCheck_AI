@@ -1,5 +1,11 @@
 import React, { createContext, useContext, useEffect, useState } from 'react';
 import { Session, User } from '@supabase/supabase-js';
+import {
+  clearActiveLocalAccount,
+  getActiveLocalAccount,
+  StoredLocalAccount,
+  toSupabaseUserShape,
+} from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 
 interface AuthContextValue {
@@ -7,7 +13,9 @@ interface AuthContextValue {
   user: User | null;
   loading: boolean;
   isDemo: boolean;
+  isLocalAccount: boolean;
   enterDemoMode: (email?: string) => void;
+  signInWithLocalAccount: (account: StoredLocalAccount) => void;
   signOut: () => Promise<void>;
 }
 
@@ -16,38 +24,63 @@ const AuthContext = createContext<AuthContextValue>({
   user: null,
   loading: true,
   isDemo: false,
+  isLocalAccount: false,
   enterDemoMode: () => {},
+  signInWithLocalAccount: () => {},
   signOut: async () => {},
 });
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [session, setSession] = useState<Session | null>(null);
+  const [localUser, setLocalUser] = useState<User | null>(null);
   const [demoUser, setDemoUser] = useState<User | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    if (!isSupabaseConfigured) {
-      setLoading(false);
-      return;
-    }
+    let mounted = true;
 
-    supabase.auth
-      .getSession()
-      .then(({ data }) => {
-        setSession(data.session);
-      })
-      .finally(() => setLoading(false));
+    const bootstrap = async () => {
+      const savedLocal = await getActiveLocalAccount();
+      if (mounted && savedLocal) {
+        setLocalUser(toSupabaseUserShape(savedLocal));
+      }
+
+      if (isSupabaseConfigured) {
+        try {
+          const { data } = await supabase.auth.getSession();
+          if (mounted && data.session) {
+            setSession(data.session);
+          }
+        } catch {
+          // Server Supabase offline / project sedang di-pause; tetap gunakan sesi lokal bila ada
+        }
+      }
+
+      if (mounted) {
+        setLoading(false);
+      }
+    };
+
+    bootstrap();
+
+    if (!isSupabaseConfigured) {
+      return () => {
+        mounted = false;
+      };
+    }
 
     const { data: listener } = supabase.auth.onAuthStateChange((_event, nextSession) => {
       setSession(nextSession);
     });
 
     return () => {
+      mounted = false;
       listener.subscription.unsubscribe();
     };
   }, []);
 
   const enterDemoMode = (email = 'demo@fitcheck.ai') => {
+    setLocalUser(null);
     setDemoUser({
       id: '00000000-0000-0000-0000-000000000000',
       email,
@@ -58,21 +91,32 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } as User);
   };
 
+  const signInWithLocalAccount = (account: StoredLocalAccount) => {
+    setDemoUser(null);
+    setLocalUser(toSupabaseUserShape(account));
+  };
+
   const signOut = async () => {
     setDemoUser(null);
+    setLocalUser(null);
+    await clearActiveLocalAccount();
     if (isSupabaseConfigured) {
-      await supabase.auth.signOut();
+      await supabase.auth.signOut().catch(() => {});
     }
   };
+
+  const activeUser = session?.user ?? localUser ?? demoUser;
 
   return (
     <AuthContext.Provider
       value={{
         session,
-        user: session?.user ?? demoUser,
+        user: activeUser,
         loading,
-        isDemo: Boolean(demoUser),
+        isDemo: Boolean(!session && !localUser && demoUser),
+        isLocalAccount: Boolean(!session && localUser),
         enterDemoMode,
+        signInWithLocalAccount,
         signOut,
       }}
     >

@@ -11,6 +11,11 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { LogOut, Pencil, RotateCw, Sparkles, Trash2, X } from 'lucide-react-native';
 import { useAuth } from '../context/AuthContext';
+import {
+  clearUserDataLocal,
+  getUserProfileLocal,
+  saveUserProfileLocal,
+} from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import {
   checkHuggingFaceStatus,
@@ -32,7 +37,7 @@ interface ProfileData {
 const STORAGE_KEY = '@user_profile_measurements';
 
 export default function AccountScreen() {
-  const { user, isDemo, signOut } = useAuth();
+  const { session, user, isDemo, isLocalAccount, signOut } = useAuth();
   const dockSpace = useDockSpace();
   const [profile, setProfile] = useState<ProfileData | null>(null);
   const [loading, setLoading] = useState(false);
@@ -89,15 +94,27 @@ export default function AccountScreen() {
     setLoading(true);
     let loadedData: ProfileData | null = null;
 
-    if (user && !isDemo && isSupabaseConfigured) {
-      const { data } = await supabase
-        .from('profiles')
-        .select('height_cm, chest_cm, weight_kg, waist_cm, shoulder_cm')
-        .eq('id', user.id)
-        .maybeSingle();
+    if (session && user && !isDemo && isSupabaseConfigured) {
+      try {
+        const { data } = await supabase
+          .from('profiles')
+          .select('height_cm, chest_cm, weight_kg, waist_cm, shoulder_cm')
+          .eq('id', user.id)
+          .maybeSingle();
 
-      if (data && (data.chest_cm != null || data.height_cm != null)) {
-        loadedData = data;
+        if (data && (data.chest_cm != null || data.height_cm != null)) {
+          loadedData = data;
+        }
+      } catch {}
+    }
+
+    if (!loadedData && user && !isDemo) {
+      const localProfile = await getUserProfileLocal(user.id);
+      if (
+        localProfile &&
+        (localProfile.chest_cm != null || localProfile.height_cm != null)
+      ) {
+        loadedData = localProfile;
       }
     }
 
@@ -113,7 +130,7 @@ export default function AccountScreen() {
     setProfile(loadedData);
     syncFormWithProfile(loadedData);
     setLoading(false);
-  }, [user, isDemo]);
+  }, [session, user, isDemo]);
 
   useEffect(() => {
     fetchProfile();
@@ -144,13 +161,21 @@ export default function AccountScreen() {
 
     setSaving(true);
     try {
-      if (user && !isDemo && isSupabaseConfigured) {
-        const { error } = await supabase.from('profiles').upsert({
-          id: user.id,
+      if (session && user && !isDemo && isSupabaseConfigured) {
+        try {
+          await supabase.from('profiles').upsert({
+            id: user.id,
+            ...payload,
+            updated_at: new Date().toISOString(),
+          });
+        } catch {}
+      }
+
+      if (user && !isDemo) {
+        await saveUserProfileLocal(user.id, {
           ...payload,
           updated_at: new Date().toISOString(),
         });
-        if (error) throw error;
       }
 
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
@@ -178,33 +203,36 @@ export default function AccountScreen() {
             if (!user) return;
             setLoading(true);
             try {
-              if (!isDemo && isSupabaseConfigured) {
-                const [rootFiles, resultFiles] = await Promise.all([
-                  supabase.storage.from('tryon-photos').list(user.id),
-                  supabase.storage.from('tryon-photos').list(`${user.id}/results`),
-                ]);
-                const pathsToRemove: string[] = [];
-                if (rootFiles.data) {
-                  pathsToRemove.push(
-                    ...rootFiles.data
-                      .filter((f) => f.name !== 'results')
-                      .map((f) => `${user.id}/${f.name}`)
-                  );
-                }
-                if (resultFiles.data) {
-                  pathsToRemove.push(
-                    ...resultFiles.data.map((f) => `${user.id}/results/${f.name}`)
-                  );
-                }
-                if (pathsToRemove.length > 0) {
-                  await supabase.storage.from('tryon-photos').remove(pathsToRemove);
-                }
+              if (session && !isDemo && isSupabaseConfigured) {
+                try {
+                  const [rootFiles, resultFiles] = await Promise.all([
+                    supabase.storage.from('tryon-photos').list(user.id),
+                    supabase.storage.from('tryon-photos').list(`${user.id}/results`),
+                  ]);
+                  const pathsToRemove: string[] = [];
+                  if (rootFiles.data) {
+                    pathsToRemove.push(
+                      ...rootFiles.data
+                        .filter((f) => f.name !== 'results')
+                        .map((f) => `${user.id}/${f.name}`)
+                    );
+                  }
+                  if (resultFiles.data) {
+                    pathsToRemove.push(
+                      ...resultFiles.data.map((f) => `${user.id}/results/${f.name}`)
+                    );
+                  }
+                  if (pathsToRemove.length > 0) {
+                    await supabase.storage.from('tryon-photos').remove(pathsToRemove);
+                  }
 
-                await supabase.from('fit_results').delete().eq('user_id', user.id);
-                await supabase.from('tryon_jobs').delete().eq('user_id', user.id);
-                await supabase.from('garments').delete().eq('user_id', user.id);
-                await supabase.from('profiles').delete().eq('id', user.id);
+                  await supabase.from('fit_results').delete().eq('user_id', user.id);
+                  await supabase.from('tryon_jobs').delete().eq('user_id', user.id);
+                  await supabase.from('garments').delete().eq('user_id', user.id);
+                  await supabase.from('profiles').delete().eq('id', user.id);
+                } catch {}
               }
+              await clearUserDataLocal(user.id);
               await AsyncStorage.removeItem(STORAGE_KEY);
               setProfile(null);
               syncFormWithProfile(null);
@@ -265,7 +293,11 @@ export default function AccountScreen() {
               {user?.email ?? 'Pengguna'}
             </Text>
             <Text style={styles.accountMode}>
-              {isDemo ? 'Mode Demo Lokal' : 'Sinkronisasi Supabase Aktif'}
+              {isDemo
+                ? 'Mode Demo Sementara'
+                : isLocalAccount
+                  ? 'Akun Tersimpan Permanen di Perangkat'
+                  : 'Sinkronisasi Cloud Supabase Aktif'}
             </Text>
           </View>
         </View>

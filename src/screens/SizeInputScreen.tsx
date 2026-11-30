@@ -34,6 +34,11 @@ import {
   GarmentSizePreset,
 } from '../utils/bodyScannerAi';
 import { useAuth } from '../context/AuthContext';
+import {
+  addLocalClosetGarment,
+  addLocalClosetResult,
+  saveUserProfileLocal,
+} from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { generateVirtualTryOn, uploadPhotoToSupabase } from '../utils/tryonApi';
 import { CircleButton, Pill, TopBar } from '../components/ui';
@@ -51,7 +56,7 @@ const STRETCH_OPTIONS: { label: string; value: StretchType }[] = [
 
 export default function SizeInputScreen({ route, navigation }: Props) {
   const { personPhotoUri, garmentPhotoUri, garmentPreset } = route.params;
-  const { user, isDemo } = useAuth();
+  const { session, user, isDemo } = useAuth();
   const insets = useSafeAreaInsets();
 
   const [chestCm, setChestCm] = useState('96');
@@ -157,12 +162,16 @@ export default function SizeInputScreen({ route, navigation }: Props) {
     };
 
     try {
-      if (user && !isDemo && isSupabaseConfigured) {
-        const { error } = await supabase.from('profiles').upsert({
-          id: user.id,
-          ...bodyData,
-        });
-        if (error) throw error;
+      if (session && user && !isDemo && isSupabaseConfigured) {
+        try {
+          await supabase.from('profiles').upsert({
+            id: user.id,
+            ...bodyData,
+          });
+        } catch {}
+      }
+      if (user && !isDemo) {
+        await saveUserProfileLocal(user.id, bodyData);
       }
       await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(bodyData));
       Alert.alert('Tersimpan', 'Ukuran tubuh berhasil disimpan sebagai profil default Anda.');
@@ -210,78 +219,95 @@ export default function SizeInputScreen({ route, navigation }: Props) {
 
     setSubmitting(true);
     try {
-      AsyncStorage.setItem(
-        STORAGE_KEY,
-        JSON.stringify({
-          chest_cm: body.chest,
-          height_cm: body.height ?? null,
-          weight_kg: body.weight ?? null,
-          waist_cm: body.waist ?? null,
-          shoulder_cm: body.shoulder ?? null,
-        })
-      ).catch(() => {});
+      const profileSnapshot = {
+        chest_cm: body.chest,
+        height_cm: body.height ?? null,
+        weight_kg: body.weight ?? null,
+        waist_cm: body.waist ?? null,
+        shoulder_cm: body.shoulder ?? null,
+        updated_at: new Date().toISOString(),
+      };
+
+      AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(profileSnapshot)).catch(() => {});
 
       let personImagePath: string | undefined;
       let garmentImagePath: string | undefined;
+      const ts = Date.now();
 
-      if (user && !isDemo && isSupabaseConfigured) {
-        const ts = Date.now();
-        personImagePath = `${user.id}/person-${ts}.jpg`;
+      if (user && !isDemo) {
+        await saveUserProfileLocal(user.id, profileSnapshot).catch(() => {});
         garmentImagePath =
           garmentPreset?.image_path ?? `${user.id}/garment-${ts}.jpg`;
 
-        await Promise.all([
-          uploadPhotoToSupabase(personPhotoUri, personImagePath),
-          garmentPreset?.image_path
-            ? Promise.resolve(true)
-            : uploadPhotoToSupabase(garmentPhotoUri, garmentImagePath),
-        ]).catch(() => {});
-
-        await supabase.from('profiles').upsert({
-          id: user.id,
-          chest_cm: body.chest,
-          height_cm: body.height ?? null,
-          weight_kg: body.weight ?? null,
-          waist_cm: body.waist ?? null,
-          shoulder_cm: body.shoulder ?? null,
-          updated_at: new Date().toISOString(),
-        });
-
         if (!garmentPreset) {
-          await supabase.from('garments').insert({
-            user_id: user.id,
+          await addLocalClosetGarment(user.id, {
+            uri: garmentPhotoUri,
+            image_path: garmentImagePath,
             chest_width_cm: garment.chest_width,
             hem_width_cm: garment.hem_width ?? null,
             shoulder_width_cm: garment.shoulder ?? null,
             length_cm: garment.length ?? null,
             stretch_type: garment.stretch_type,
-            image_path: garmentImagePath,
-          });
+          }).catch(() => {});
         }
-
-        const { data: jobData } = await supabase
-          .from('tryon_jobs')
-          .insert({
-            user_id: user.id,
-            status: 'processing',
-            person_image_path: personImagePath,
-            garment_image_path: garmentImagePath,
-          })
-          .select('id')
-          .single();
-
-        createdJobId = jobData?.id;
-
-        await supabase.from('fit_results').insert({
-          job_id: createdJobId ?? null,
-          user_id: user.id,
-          chest_ease_cm: fitResult.chest_ease_cm,
-          fit_label: fitResult.fit_label,
-          warnings: fitResult.warnings,
-        });
       }
 
-      // Jalankan AI Virtual Try-On (berfungsi di Mode Demo maupun Akun Supabase)
+      if (session && user && !isDemo && isSupabaseConfigured) {
+        try {
+          personImagePath = `${user.id}/person-${ts}.jpg`;
+          garmentImagePath =
+            garmentPreset?.image_path ?? `${user.id}/garment-${ts}.jpg`;
+
+          await Promise.all([
+            uploadPhotoToSupabase(personPhotoUri, personImagePath),
+            garmentPreset?.image_path
+              ? Promise.resolve(true)
+              : uploadPhotoToSupabase(garmentPhotoUri, garmentImagePath),
+          ]).catch(() => {});
+
+          await supabase.from('profiles').upsert({
+            id: user.id,
+            ...profileSnapshot,
+          });
+
+          if (!garmentPreset) {
+            await supabase.from('garments').insert({
+              user_id: user.id,
+              chest_width_cm: garment.chest_width,
+              hem_width_cm: garment.hem_width ?? null,
+              shoulder_width_cm: garment.shoulder ?? null,
+              length_cm: garment.length ?? null,
+              stretch_type: garment.stretch_type,
+              image_path: garmentImagePath,
+            });
+          }
+
+          const { data: jobData } = await supabase
+            .from('tryon_jobs')
+            .insert({
+              user_id: user.id,
+              status: 'processing',
+              person_image_path: personImagePath,
+              garment_image_path: garmentImagePath,
+            })
+            .select('id')
+            .single();
+
+          createdJobId = jobData?.id;
+
+          await supabase.from('fit_results').insert({
+            job_id: createdJobId ?? null,
+            user_id: user.id,
+            chest_ease_cm: fitResult.chest_ease_cm,
+            fit_label: fitResult.fit_label,
+            warnings: fitResult.warnings,
+          });
+        } catch {
+          // Server Supabase offline/paused: lanjutkan dengan penyimpanan lokal & AI langsung
+        }
+      }
+
+      // Jalankan AI Virtual Try-On (berfungsi di Mode Demo, Akun Lokal, maupun Akun Supabase)
       const aiOutcome = await generateVirtualTryOn({
         personUri: personPhotoUri,
         garmentUri: garmentPhotoUri,
@@ -294,22 +320,28 @@ export default function SizeInputScreen({ route, navigation }: Props) {
       if (aiOutcome.resultUrl) {
         resultImageUri = aiOutcome.resultUrl;
 
-        if (user && !isDemo && isSupabaseConfigured && createdJobId) {
-          const resultStoragePath = `${user.id}/results/${createdJobId}.jpg`;
-          const uploaded = await uploadPhotoToSupabase(
-            aiOutcome.resultUrl,
-            resultStoragePath
-          );
-          if (uploaded) {
-            await supabase
-              .from('tryon_jobs')
-              .update({
-                status: 'done',
-                result_image_path: resultStoragePath,
-                updated_at: new Date().toISOString(),
-              })
-              .eq('id', createdJobId);
-          }
+        if (user && !isDemo) {
+          await addLocalClosetResult(user.id, aiOutcome.resultUrl).catch(() => {});
+        }
+
+        if (session && user && !isDemo && isSupabaseConfigured && createdJobId) {
+          try {
+            const resultStoragePath = `${user.id}/results/${createdJobId}.jpg`;
+            const uploaded = await uploadPhotoToSupabase(
+              aiOutcome.resultUrl,
+              resultStoragePath
+            );
+            if (uploaded) {
+              await supabase
+                .from('tryon_jobs')
+                .update({
+                  status: 'done',
+                  result_image_path: resultStoragePath,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', createdJobId);
+            }
+          } catch {}
         }
       } else if (aiOutcome.errorMessage) {
         aiError = aiOutcome.errorMessage;

@@ -15,6 +15,11 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { Eye, EyeOff } from 'lucide-react-native';
 import { AuthStackParamList } from '../navigation/types';
 import { useAuth } from '../context/AuthContext';
+import {
+  isNetworkOrDnsError,
+  mirrorCloudAccountLocally,
+  signInLocalAccount,
+} from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { Pill } from '../components/ui';
 import { theme } from '../theme';
@@ -38,7 +43,7 @@ function formatLoginError(message: string): string {
 }
 
 export default function LoginScreen({ navigation, route }: Props) {
-  const { enterDemoMode } = useAuth();
+  const { enterDemoMode, signInWithLocalAccount } = useAuth();
   const [email, setEmail] = useState(route.params?.prefillEmail ?? '');
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
@@ -60,21 +65,66 @@ export default function LoginScreen({ navigation, route }: Props) {
 
   const handleSignIn = async () => {
     if (!validate()) return;
-    if (!isSupabaseConfigured) {
-      Alert.alert(
-        'Supabase Belum Dikonfigurasi',
-        'Isi EXPO_PUBLIC_SUPABASE_URL & EXPO_PUBLIC_SUPABASE_ANON_KEY di .env atau gunakan Mode Demo.'
-      );
-      return;
-    }
+    const trimmedEmail = email.trim().toLowerCase();
+
     setBusy(true);
-    const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim().toLowerCase(),
-      password,
-    });
-    setBusy(false);
-    if (error) {
-      Alert.alert('Gagal Masuk', formatLoginError(error.message));
+    try {
+      if (isSupabaseConfigured) {
+        try {
+          const { data, error } = await supabase.auth.signInWithPassword({
+            email: trimmedEmail,
+            password,
+          });
+
+          if (!error && data.user) {
+            await mirrorCloudAccountLocally({
+              id: data.user.id,
+              email: trimmedEmail,
+              password,
+              fullName:
+                typeof data.user.user_metadata?.full_name === 'string'
+                  ? data.user.user_metadata.full_name
+                  : undefined,
+            });
+            return;
+          }
+
+          if (error) {
+            // Jika server Supabase sedang offline / paused atau akun terdaftar lokal, coba autentikasi lokal
+            try {
+              const localAcc = await signInLocalAccount(trimmedEmail, password);
+              signInWithLocalAccount(localAcc);
+              return;
+            } catch (localErr) {
+              if (isNetworkOrDnsError(error.message)) {
+                const msg =
+                  localErr instanceof Error
+                    ? localErr.message
+                    : 'Email atau password salah.';
+                Alert.alert('Gagal Masuk', msg);
+                return;
+              }
+              Alert.alert('Gagal Masuk', formatLoginError(error.message));
+              return;
+            }
+          }
+        } catch (networkErr) {
+          if (isNetworkOrDnsError(networkErr)) {
+            const localAcc = await signInLocalAccount(trimmedEmail, password);
+            signInWithLocalAccount(localAcc);
+            return;
+          }
+          throw networkErr;
+        }
+      }
+
+      const localAcc = await signInLocalAccount(trimmedEmail, password);
+      signInWithLocalAccount(localAcc);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal masuk ke akun.';
+      Alert.alert('Gagal Masuk', formatLoginError(msg));
+    } finally {
+      setBusy(false);
     }
   };
 

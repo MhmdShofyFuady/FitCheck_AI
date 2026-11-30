@@ -16,6 +16,13 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { ArrowLeft, Eye, EyeOff, UserPlus } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AuthStackParamList } from '../navigation/types';
+import { useAuth } from '../context/AuthContext';
+import {
+  isNetworkOrDnsError,
+  mirrorCloudAccountLocally,
+  registerLocalAccount,
+  saveUserProfileLocal,
+} from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { CircleButton, Pill, TopBar } from '../components/ui';
 import { theme } from '../theme';
@@ -44,6 +51,7 @@ function formatAuthError(message: string): string {
 
 export default function RegisterScreen({ navigation }: Props) {
   const insets = useSafeAreaInsets();
+  const { signInWithLocalAccount } = useAuth();
 
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
@@ -92,36 +100,81 @@ export default function RegisterScreen({ navigation }: Props) {
   const handleRegister = async () => {
     if (!validate()) return;
 
-    if (!isSupabaseConfigured) {
-      Alert.alert(
-        'Supabase Belum Dikonfigurasi',
-        'Isi EXPO_PUBLIC_SUPABASE_URL & EXPO_PUBLIC_SUPABASE_ANON_KEY di .env untuk mendaftarkan akun permanen.'
-      );
-      return;
-    }
-
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim().toLowerCase();
+    const parsedChest = parseOptional(chestCm);
+    const parsedHeight = parseOptional(heightCm);
+    const hasInitialBody = parsedChest !== null || parsedHeight !== null;
+
+    const bodyPayload = {
+      chest_cm: parsedChest,
+      height_cm: parsedHeight,
+      weight_kg: null,
+      waist_cm: null,
+      shoulder_cm: null,
+      updated_at: new Date().toISOString(),
+    };
+
+    const registerOfflineFallback = async () => {
+      const localAcc = await registerLocalAccount({
+        email: trimmedEmail,
+        password,
+        fullName: trimmedName,
+      });
+
+      if (hasInitialBody) {
+        await saveUserProfileLocal(localAcc.id, bodyPayload);
+        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(bodyPayload)).catch(() => {});
+      }
+
+      signInWithLocalAccount(localAcc);
+      Alert.alert(
+        'Selamat Datang!',
+        `Akun ${trimmedName} berhasil didaftarkan dan tersimpan permanen. Anda dapat masuk kembali kapan saja menggunakan email dan password ini.`
+      );
+    };
 
     setBusy(true);
     try {
-      const { data, error } = await supabase.auth.signUp({
-        email: trimmedEmail,
-        password,
-        options: {
-          data: {
-            full_name: trimmedName,
+      if (!isSupabaseConfigured) {
+        await registerOfflineFallback();
+        return;
+      }
+
+      let data: Awaited<ReturnType<typeof supabase.auth.signUp>>['data'] | null = null;
+      let error: Awaited<ReturnType<typeof supabase.auth.signUp>>['error'] | null = null;
+
+      try {
+        const res = await supabase.auth.signUp({
+          email: trimmedEmail,
+          password,
+          options: {
+            data: {
+              full_name: trimmedName,
+            },
           },
-        },
-      });
+        });
+        data = res.data;
+        error = res.error;
+      } catch (networkErr) {
+        if (isNetworkOrDnsError(networkErr)) {
+          await registerOfflineFallback();
+          return;
+        }
+        throw networkErr;
+      }
 
       if (error) {
+        if (isNetworkOrDnsError(error.message)) {
+          await registerOfflineFallback();
+          return;
+        }
         Alert.alert('Gagal Mendaftar', formatAuthError(error.message));
         return;
       }
 
       // Supabase mengembalikan identities kosong jika email sudah pernah terdaftar
-      if (data.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
+      if (data?.user && Array.isArray(data.user.identities) && data.user.identities.length === 0) {
         Alert.alert(
           'Email Sudah Terdaftar',
           'Akun dengan email ini sudah terdaftar. Silakan masuk dengan email dan password Anda.',
@@ -135,32 +188,34 @@ export default function RegisterScreen({ navigation }: Props) {
         return;
       }
 
-      const parsedChest = parseOptional(chestCm);
-      const parsedHeight = parseOptional(heightCm);
-      const hasInitialBody = parsedChest !== null || parsedHeight !== null;
+      if (data?.user) {
+        await mirrorCloudAccountLocally({
+          id: data.user.id,
+          email: trimmedEmail,
+          password,
+          fullName: trimmedName,
+        });
+      }
 
       if (hasInitialBody) {
-        const bodyPayload = {
-          chest_cm: parsedChest,
-          height_cm: parsedHeight,
-          weight_kg: null,
-          waist_cm: null,
-          shoulder_cm: null,
-          updated_at: new Date().toISOString(),
-        };
-
         await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(bodyPayload)).catch(() => {});
 
-        if (data.session && data.user) {
-          await supabase.from('profiles').upsert({
-            id: data.user.id,
-            ...bodyPayload,
-          });
+        if (data?.user) {
+          await saveUserProfileLocal(data.user.id, bodyPayload);
+        }
+
+        if (data?.session && data.user) {
+          try {
+            await supabase.from('profiles').upsert({
+              id: data.user.id,
+              ...bodyPayload,
+            });
+          } catch {}
         }
       }
 
       // Jika sesi langsung aktif, AuthContext otomatis mengarahkan ke MainTab
-      if (data.session) {
+      if (data?.session) {
         Alert.alert(
           'Selamat Datang!',
           `Akun ${trimmedName} berhasil didaftarkan dan siap digunakan. Data Anda tersimpan di akun ini untuk login berikutnya.`
@@ -180,7 +235,7 @@ export default function RegisterScreen({ navigation }: Props) {
       }
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Terjadi kesalahan saat mendaftar.';
-      Alert.alert('Gagal Mendaftar', msg);
+      Alert.alert('Gagal Mendaftar', formatAuthError(msg));
     } finally {
       setBusy(false);
     }

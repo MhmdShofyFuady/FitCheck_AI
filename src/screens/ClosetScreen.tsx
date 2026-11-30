@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   FlatList,
   Image,
@@ -13,6 +13,7 @@ import {
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Haptics from 'expo-haptics';
 import { BottomTabScreenProps } from '@react-navigation/bottom-tabs';
+import { useFocusEffect } from '@react-navigation/native';
 import { Heart, Plus, RotateCw, X } from 'lucide-react-native';
 import { MainTabParamList } from '../navigation/types';
 import { ClosetGarment, useCloset } from '../hooks/useCloset';
@@ -47,6 +48,12 @@ export default function ClosetScreen({ navigation }: Props) {
       .then((raw) => raw && setFavorites(JSON.parse(raw)))
       .catch(() => {});
   }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      refresh();
+    }, [refresh])
+  );
 
   const toggleFavorite = (id: string) => {
     Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light).catch(() => {});
@@ -99,7 +106,7 @@ export default function ClosetScreen({ navigation }: Props) {
   );
 
   const emptyText = !enabled
-    ? 'Lemari tersimpan di akun Supabase. Masuk dengan akun untuk melihat kaos dan hasil try-on kamu.'
+    ? 'Masuk atau daftar akun terlebih dahulu untuk menyimpan kaos dan hasil try-on di Lemari kamu.'
     : segment === 'results'
       ? 'Belum ada hasil try-on. Hasil AI akan muncul di sini setelah diproses.'
       : filter === 'all'
