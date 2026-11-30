@@ -1,16 +1,31 @@
-import React, { useState } from 'react';
+import React, { useCallback, useState } from 'react';
 import {
   Alert,
   Image,
+  LayoutChangeEvent,
   Modal,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { LinearGradient } from 'expo-linear-gradient';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import {
+  GestureDetector,
+  usePanGesture,
+  usePinchGesture,
+  useSimultaneousGestures,
+  useTapGesture,
+} from 'react-native-gesture-handler';
+import Animated, {
+  runOnJS,
+  useAnimatedStyle,
+  useSharedValue,
+  withSpring,
+} from 'react-native-reanimated';
 import {
   ArrowLeft,
   ChevronDown,
@@ -58,7 +73,10 @@ const STRETCH_BADGE: Record<StretchType, string> = {
   stretch: 'Stretch',
 };
 
-const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2];
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 4.0;
+const ZOOM_PRESETS = [0.75, 1, 1.5, 2];
+const SPRING_CONFIG = { damping: 20, stiffness: 200 };
 
 export default function ResultScreen({ route, navigation }: Props) {
   const {
@@ -73,6 +91,7 @@ export default function ResultScreen({ route, navigation }: Props) {
   } = route.params;
 
   const insets = useSafeAreaInsets();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
   const verdict = FIT_VERDICT[fitResult.fit_label];
 
   const [generatedUri, setGeneratedUri] = useState<string | undefined>(resultImageUri);
@@ -80,13 +99,21 @@ export default function ResultScreen({ route, navigation }: Props) {
   const [retryingAi, setRetryingAi] = useState(false);
 
   const [selectedSlot, setSelectedSlot] = useState<'result' | 'person' | 'garment'>('result');
-  const [zoomIndex, setZoomIndex] = useState(1);
+  const [displayZoom, setDisplayZoom] = useState(100);
   const [showFitSheet, setShowFitSheet] = useState(false);
+
+  const scale = useSharedValue(1);
+  const savedScale = useSharedValue(1);
+  const translateX = useSharedValue(0);
+  const translateY = useSharedValue(0);
+  const savedTranslateX = useSharedValue(0);
+  const savedTranslateY = useSharedValue(0);
+  const stageWidth = useSharedValue(windowWidth);
+  const stageHeight = useSharedValue(windowHeight);
 
   const primaryUri = generatedUri ?? personPhotoUri;
   const isCompositeFallback = selectedSlot === 'result' && !generatedUri;
 
-  const zoom = ZOOM_STEPS[zoomIndex] ?? 1;
   const activeImageUri =
     selectedSlot === 'result'
       ? primaryUri
@@ -94,9 +121,144 @@ export default function ResultScreen({ route, navigation }: Props) {
         ? personPhotoUri
         : garmentPhotoUri;
 
-  const cycleZoom = () => {
-    setZoomIndex((prev) => (prev + 1) % ZOOM_STEPS.length);
-  };
+  const handleStageLayout = useCallback(
+    (e: LayoutChangeEvent) => {
+      stageWidth.value = e.nativeEvent.layout.width;
+      stageHeight.value = e.nativeEvent.layout.height;
+    },
+    [stageWidth, stageHeight]
+  );
+
+  const applyPresetZoom = useCallback(
+    (targetScale: number, resetPosition = true) => {
+      scale.value = withSpring(targetScale, SPRING_CONFIG);
+      savedScale.value = targetScale;
+      if (resetPosition) {
+        translateX.value = withSpring(0, SPRING_CONFIG);
+        translateY.value = withSpring(0, SPRING_CONFIG);
+        savedTranslateX.value = 0;
+        savedTranslateY.value = 0;
+      }
+      setDisplayZoom(Math.round(targetScale * 100));
+    },
+    [scale, savedScale, translateX, translateY, savedTranslateX, savedTranslateY]
+  );
+
+  const cycleZoom = useCallback(() => {
+    const current = scale.value;
+    const next = ZOOM_PRESETS.find((z) => z > current + 0.05) ?? ZOOM_PRESETS[0];
+    applyPresetZoom(next, true);
+  }, [scale, applyPresetZoom]);
+
+  const handleSelectSlot = useCallback(
+    (slot: 'result' | 'person' | 'garment') => {
+      setSelectedSlot(slot);
+      applyPresetZoom(1, true);
+    },
+    [applyPresetZoom]
+  );
+
+  const pinchGesture = usePinchGesture({
+    onActivate: () => {
+      'worklet';
+      savedScale.value = scale.value;
+    },
+    onUpdate: (e) => {
+      'worklet';
+      const next = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, savedScale.value * e.scale));
+      scale.value = next;
+      runOnJS(setDisplayZoom)(Math.round(next * 100));
+    },
+    onDeactivate: () => {
+      'worklet';
+      savedScale.value = scale.value;
+      runOnJS(setDisplayZoom)(Math.round(scale.value * 100));
+    },
+  });
+
+  const panGesture = usePanGesture({
+    minPointers: 1,
+    maxPointers: 2,
+    onActivate: () => {
+      'worklet';
+      savedTranslateX.value = translateX.value;
+      savedTranslateY.value = translateY.value;
+    },
+    onUpdate: (e) => {
+      'worklet';
+      const maxX = Math.max(
+        stageWidth.value * 0.45,
+        (stageWidth.value * Math.max(scale.value - 1, 0)) / 2 + 80
+      );
+      const maxY = Math.max(
+        stageHeight.value * 0.45,
+        (stageHeight.value * Math.max(scale.value - 1, 0)) / 2 + 80
+      );
+      translateX.value = Math.min(
+        maxX,
+        Math.max(-maxX, savedTranslateX.value + e.translationX)
+      );
+      translateY.value = Math.min(
+        maxY,
+        Math.max(-maxY, savedTranslateY.value + e.translationY)
+      );
+    },
+    onDeactivate: () => {
+      'worklet';
+      savedTranslateX.value = translateX.value;
+      savedTranslateY.value = translateY.value;
+    },
+  });
+
+  const doubleTapGesture = useTapGesture({
+    numberOfTaps: 2,
+    onDeactivate: (e) => {
+      'worklet';
+      if (e.canceled) return;
+      const isModified =
+        Math.abs(scale.value - 1) > 0.05 ||
+        Math.abs(translateX.value) > 5 ||
+        Math.abs(translateY.value) > 5;
+      if (isModified) {
+        scale.value = withSpring(1, SPRING_CONFIG);
+        savedScale.value = 1;
+        translateX.value = withSpring(0, SPRING_CONFIG);
+        translateY.value = withSpring(0, SPRING_CONFIG);
+        savedTranslateX.value = 0;
+        savedTranslateY.value = 0;
+        runOnJS(setDisplayZoom)(100);
+      } else {
+        const target = 2;
+        const offsetX = (stageWidth.value / 2 - e.x) * (target - 1);
+        const offsetY = (stageHeight.value / 2 - e.y) * (target - 1);
+        const maxX = (stageWidth.value * (target - 1)) / 2;
+        const maxY = (stageHeight.value * (target - 1)) / 2;
+        const clampedX = Math.min(maxX, Math.max(-maxX, offsetX));
+        const clampedY = Math.min(maxY, Math.max(-maxY, offsetY));
+        scale.value = withSpring(target, SPRING_CONFIG);
+        savedScale.value = target;
+        translateX.value = withSpring(clampedX, SPRING_CONFIG);
+        translateY.value = withSpring(clampedY, SPRING_CONFIG);
+        savedTranslateX.value = clampedX;
+        savedTranslateY.value = clampedY;
+        runOnJS(setDisplayZoom)(200);
+      }
+    },
+  });
+
+  const stageGesture = useSimultaneousGestures(
+    pinchGesture,
+    panGesture,
+    doubleTapGesture
+  );
+
+  const stageAnimatedStyle = useAnimatedStyle(() => ({
+    transform: [
+      { translateX: translateX.value },
+      { translateY: translateY.value },
+      { scale: scale.value },
+    ],
+  }));
 
   const handleRetryAi = async () => {
     if (retryingAi) return;
@@ -135,30 +297,32 @@ export default function ResultScreen({ route, navigation }: Props) {
 
   return (
     <View style={styles.screen}>
-      <View style={StyleSheet.absoluteFill}>
-        <View style={[styles.stageCanvas, { transform: [{ scale: zoom }] }]}>
-          <Image
-            source={{ uri: activeImageUri }}
-            style={styles.stageImage}
-            resizeMode="cover"
-          />
-          {isCompositeFallback ? (
-            <View
-              pointerEvents="none"
-              style={[
-                styles.compositeOverlay,
-                { transform: [{ scale: verdict.overlayScale }] },
-              ]}
-            >
-              <Image
-                source={{ uri: garmentPhotoUri }}
-                style={styles.compositeGarmentImage}
-                resizeMode="contain"
-              />
-            </View>
-          ) : null}
+      <GestureDetector gesture={stageGesture}>
+        <View style={StyleSheet.absoluteFill} onLayout={handleStageLayout}>
+          <Animated.View style={[styles.stageCanvas, stageAnimatedStyle]}>
+            <Image
+              source={{ uri: activeImageUri }}
+              style={styles.stageImage}
+              resizeMode="cover"
+            />
+            {isCompositeFallback ? (
+              <View
+                pointerEvents="none"
+                style={[
+                  styles.compositeOverlay,
+                  { transform: [{ scale: verdict.overlayScale }] },
+                ]}
+              >
+                <Image
+                  source={{ uri: garmentPhotoUri }}
+                  style={styles.compositeGarmentImage}
+                  resizeMode="contain"
+                />
+              </View>
+            ) : null}
+          </Animated.View>
         </View>
-      </View>
+      </GestureDetector>
 
       <LinearGradient
         colors={['rgba(218, 218, 220, 0)', theme.colors.stage]}
@@ -245,7 +409,7 @@ export default function ResultScreen({ route, navigation }: Props) {
             onPress={() => setShowFitSheet(true)}
           />
           <Pill
-            label={`Skala ${Math.round(zoom * 100)}%`}
+            label={`Skala ${displayZoom}%`}
             icon={ChevronDown}
             onPress={cycleZoom}
           />
@@ -269,7 +433,7 @@ export default function ResultScreen({ route, navigation }: Props) {
             return (
               <Pressable
                 key={slot.key}
-                onPress={() => setSelectedSlot(slot.key)}
+                onPress={() => handleSelectSlot(slot.key)}
                 style={[styles.tile, active && styles.tileSelected]}
               >
                 <Image
