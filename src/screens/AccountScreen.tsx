@@ -255,6 +255,12 @@ export default function AccountScreen() {
       >
         <View style={styles.accountBadgeCard}>
           <View style={styles.accountInfoCol}>
+            {typeof user?.user_metadata?.full_name === 'string' &&
+            user.user_metadata.full_name.trim().length > 0 ? (
+              <Text style={styles.accountName} numberOfLines={1}>
+                {user.user_metadata.full_name}
+              </Text>
+            ) : null}
             <Text style={styles.accountEmail} numberOfLines={1}>
               {user?.email ?? 'Pengguna'}
             </Text>
@@ -467,6 +473,13 @@ const styles = StyleSheet.create({
   },
   accountInfoCol: {
     gap: 3,
+  },
+  accountName: {
+    fontFamily: theme.font,
+    color: theme.colors.ink,
+    fontSize: 18,
+    fontWeight: '700',
+    letterSpacing: -0.3,
   },
   accountEmail: {
     fontFamily: theme.font,

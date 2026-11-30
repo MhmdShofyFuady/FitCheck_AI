@@ -7,7 +7,8 @@ import {
 import { ClosetGarment } from '../hooks/useCloset';
 
 export type AuthStackParamList = {
-  Login: undefined;
+  Login: { prefillEmail?: string } | undefined;
+  Register: undefined;
 };
 
 export type TryOnStackParamList = {

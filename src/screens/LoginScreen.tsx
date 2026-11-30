@@ -1,27 +1,54 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Image,
   KeyboardAvoidingView,
   Platform,
+  Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import { NativeStackScreenProps } from '@react-navigation/native-stack';
+import { Eye, EyeOff } from 'lucide-react-native';
+import { AuthStackParamList } from '../navigation/types';
 import { useAuth } from '../context/AuthContext';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { Pill } from '../components/ui';
 import { theme } from '../theme';
 
+type Props = NativeStackScreenProps<AuthStackParamList, 'Login'>;
+
 const FC_MONOGRAM = require('../../assets/icon.png');
 
-export default function LoginScreen() {
+function formatLoginError(message: string): string {
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid login credentials')) {
+    return 'Email atau password salah. Pastikan Anda sudah mendaftar dan memasukkan data dengan benar.';
+  }
+  if (lower.includes('email not confirmed')) {
+    return 'Email belum dikonfirmasi. Silakan cek kotak masuk (atau folder spam) email Anda.';
+  }
+  if (lower.includes('rate limit') || lower.includes('too many requests')) {
+    return 'Terlalu banyak percobaan masuk. Tunggu beberapa saat lalu coba lagi.';
+  }
+  return message;
+}
+
+export default function LoginScreen({ navigation, route }: Props) {
   const { enterDemoMode } = useAuth();
-  const [email, setEmail] = useState('');
+  const [email, setEmail] = useState(route.params?.prefillEmail ?? '');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    if (route.params?.prefillEmail) {
+      setEmail(route.params.prefillEmail);
+    }
+  }, [route.params?.prefillEmail]);
 
   const validate = () => {
     if (!email.trim() || !password) {
@@ -42,34 +69,12 @@ export default function LoginScreen() {
     }
     setBusy(true);
     const { error } = await supabase.auth.signInWithPassword({
-      email: email.trim(),
+      email: email.trim().toLowerCase(),
       password,
     });
     setBusy(false);
     if (error) {
-      Alert.alert('Gagal Masuk', error.message);
-    }
-  };
-
-  const handleSignUp = async () => {
-    if (!validate()) return;
-    if (!isSupabaseConfigured) {
-      Alert.alert(
-        'Supabase Belum Dikonfigurasi',
-        'Isi EXPO_PUBLIC_SUPABASE_URL & EXPO_PUBLIC_SUPABASE_ANON_KEY di .env atau gunakan Mode Demo.'
-      );
-      return;
-    }
-    setBusy(true);
-    const { error } = await supabase.auth.signUp({
-      email: email.trim(),
-      password,
-    });
-    setBusy(false);
-    if (error) {
-      Alert.alert('Gagal Daftar', error.message);
-    } else {
-      Alert.alert('Berhasil', 'Akun berhasil dibuat. Silakan langsung masuk.');
+      Alert.alert('Gagal Masuk', formatLoginError(error.message));
     }
   };
 
@@ -105,18 +110,37 @@ export default function LoginScreen() {
               placeholder="Email"
               placeholderTextColor={theme.colors.muted}
               autoCapitalize="none"
+              autoComplete="email"
               keyboardType="email-address"
               value={email}
               onChangeText={setEmail}
             />
-            <TextInput
-              style={styles.input}
-              placeholder="Password (min. 6 karakter)"
-              placeholderTextColor={theme.colors.muted}
-              secureTextEntry
-              value={password}
-              onChangeText={setPassword}
-            />
+
+            <View style={styles.passwordWrap}>
+              <TextInput
+                style={styles.passwordInput}
+                placeholder="Password (min. 6 karakter)"
+                placeholderTextColor={theme.colors.muted}
+                secureTextEntry={!showPassword}
+                autoComplete="password"
+                value={password}
+                onChangeText={setPassword}
+              />
+              <Pressable
+                hitSlop={10}
+                onPress={() => setShowPassword((prev) => !prev)}
+                style={styles.eyeBtn}
+                accessibilityLabel={
+                  showPassword ? 'Sembunyikan password' : 'Tampilkan password'
+                }
+              >
+                {showPassword ? (
+                  <EyeOff size={18} strokeWidth={1.8} color={theme.colors.muted} />
+                ) : (
+                  <Eye size={18} strokeWidth={1.8} color={theme.colors.muted} />
+                )}
+              </Pressable>
+            </View>
 
             <Pill
               variant="primary"
@@ -131,7 +155,7 @@ export default function LoginScreen() {
                 variant="chip"
                 label="Daftar akun"
                 disabled={busy}
-                onPress={handleSignUp}
+                onPress={() => navigation.navigate('Register')}
                 style={styles.halfPill}
               />
               <Pill
@@ -211,6 +235,24 @@ const styles = StyleSheet.create({
     fontSize: 15,
     color: theme.colors.ink,
     backgroundColor: theme.colors.card,
+  },
+  passwordWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    borderRadius: theme.radius.input,
+    backgroundColor: theme.colors.card,
+    paddingRight: 12,
+  },
+  passwordInput: {
+    flex: 1,
+    fontFamily: theme.font,
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    fontSize: 15,
+    color: theme.colors.ink,
+  },
+  eyeBtn: {
+    padding: 4,
   },
   secondaryRow: {
     flexDirection: 'row',

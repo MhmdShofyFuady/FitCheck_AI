@@ -6,6 +6,7 @@ import { createBottomTabNavigator } from '@react-navigation/bottom-tabs';
 import { useAuth } from '../context/AuthContext';
 import { AuthStackParamList, MainTabParamList, TryOnStackParamList } from './types';
 import LoginScreen from '../screens/LoginScreen';
+import RegisterScreen from '../screens/RegisterScreen';
 import ClosetScreen from '../screens/ClosetScreen';
 import PhotoUploadScreen from '../screens/PhotoUploadScreen';
 import SizeInputScreen from '../screens/SizeInputScreen';
@@ -40,6 +41,7 @@ function AuthStack() {
   return (
     <AuthStackNav.Navigator screenOptions={screenOptions}>
       <AuthStackNav.Screen name="Login" component={LoginScreen} />
+      <AuthStackNav.Screen name="Register" component={RegisterScreen} />
     </AuthStackNav.Navigator>
   );
 }
