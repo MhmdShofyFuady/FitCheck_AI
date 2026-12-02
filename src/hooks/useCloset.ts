@@ -3,14 +3,18 @@ import { useAuth } from '../context/AuthContext';
 import {
   getLocalClosetGarments,
   getLocalClosetResults,
+  removeLocalClosetGarment,
+  removeLocalClosetResult,
 } from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
-import { StretchType } from '../utils/estimator';
+import { GarmentCategory, StretchType } from '../utils/estimator';
 
 export interface ClosetGarment {
   id: string;
   uri: string;
   image_path: string;
+  label?: string | null;
+  category?: GarmentCategory;
   chest_width_cm: number;
   hem_width_cm: number | null;
   shoulder_width_cm: number | null;
@@ -21,6 +25,7 @@ export interface ClosetGarment {
 export interface ClosetResult {
   id: string;
   uri: string;
+  image_path?: string;
 }
 
 const BUCKET = 'tryon-photos';
@@ -43,6 +48,19 @@ export function useCloset() {
         getLocalClosetGarments(user.id),
         getLocalClosetResults(user.id),
       ]);
+
+      const localMetaByPath = new Map<
+        string,
+        { label?: string | null; category?: GarmentCategory }
+      >();
+      for (const lg of localGarments) {
+        if (lg.image_path && (lg.label || lg.category)) {
+          localMetaByPath.set(lg.image_path, {
+            label: lg.label,
+            category: lg.category,
+          });
+        }
+      }
 
       let cloudGarments: ClosetGarment[] = [];
       let cloudResults: ClosetResult[] = [];
@@ -88,11 +106,22 @@ export function useCloset() {
 
           cloudGarments = garmentRows.flatMap((row) => {
             const uri = urls.get(row.image_path);
-            return uri ? [{ ...row, uri } as ClosetGarment] : [];
+            if (!uri) return [];
+            const meta = localMetaByPath.get(row.image_path);
+            return [
+              {
+                ...row,
+                uri,
+                label: meta?.label ?? null,
+                category: meta?.category ?? 'tshirt',
+              } as ClosetGarment,
+            ];
           });
           cloudResults = resultRows.flatMap((row) => {
             const uri = urls.get(row.result_image_path);
-            return uri ? [{ id: row.id as string, uri }] : [];
+            return uri
+              ? [{ id: row.id as string, uri, image_path: row.result_image_path as string }]
+              : [];
           });
         } catch {
           // Server Supabase offline/paused: gunakan data lokal akun
@@ -105,16 +134,85 @@ export function useCloset() {
         ...localGarments.filter((lg) => !lg.image_path || !seenPaths.has(lg.image_path)),
       ];
 
+      const seenResultUris = new Set(cloudResults.map((cr) => cr.uri));
+      const mergedResults: ClosetResult[] =
+        cloudResults.length > 0
+          ? [
+              ...cloudResults,
+              ...localResults.filter((lr) => !seenResultUris.has(lr.uri)),
+            ]
+          : localResults;
+
       setGarments(mergedGarments);
-      setResults(cloudResults.length > 0 ? cloudResults : localResults);
+      setResults(mergedResults);
     } finally {
       setLoading(false);
     }
   }, [enabled, canQueryCloud, user]);
 
+  const deleteGarment = useCallback(
+    async (garment: ClosetGarment) => {
+      if (!user) return;
+      setGarments((prev) => prev.filter((g) => g.id !== garment.id));
+
+      const localItems = await getLocalClosetGarments(user.id);
+      const matchingLocal = localItems.find(
+        (lg) => lg.id === garment.id || (garment.image_path && lg.image_path === garment.image_path)
+      );
+      if (matchingLocal) {
+        await removeLocalClosetGarment(user.id, matchingLocal.id);
+      }
+
+      if (canQueryCloud && !garment.id.startsWith('local-')) {
+        try {
+          await supabase
+            .from('garments')
+            .delete()
+            .eq('id', garment.id)
+            .eq('user_id', user.id);
+          if (garment.image_path) {
+            await supabase.storage.from(BUCKET).remove([garment.image_path]);
+          }
+        } catch {}
+      }
+    },
+    [user, canQueryCloud]
+  );
+
+  const deleteResult = useCallback(
+    async (result: ClosetResult) => {
+      if (!user) return;
+      setResults((prev) => prev.filter((r) => r.id !== result.id));
+
+      await removeLocalClosetResult(user.id, result.id);
+
+      if (canQueryCloud && !result.id.startsWith('local-')) {
+        try {
+          await supabase
+            .from('tryon_jobs')
+            .delete()
+            .eq('id', result.id)
+            .eq('user_id', user.id);
+          if (result.image_path) {
+            await supabase.storage.from(BUCKET).remove([result.image_path]);
+          }
+        } catch {}
+      }
+    },
+    [user, canQueryCloud]
+  );
+
   useEffect(() => {
     refresh();
   }, [refresh]);
 
-  return { enabled, garments, results, loading, refresh };
+  return {
+    enabled,
+    garments,
+    results,
+    loading,
+    refresh,
+    deleteGarment,
+    deleteResult,
+  };
 }

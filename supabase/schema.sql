@@ -15,6 +15,10 @@ do $$ begin
   create type public.fit_label as enum ('snug', 'regular', 'loose');
 exception when duplicate_object then null; end $$;
 
+do $$ begin
+  create type public.garment_category as enum ('tshirt', 'outerwear', 'bottoms');
+exception when duplicate_object then null; end $$;
+
 -- 2. Tables
 create table if not exists public.profiles (
   id uuid primary key references auth.users(id) on delete cascade,
@@ -30,6 +34,8 @@ create table if not exists public.profiles (
 create table if not exists public.garments (
   id uuid primary key default gen_random_uuid(),
   user_id uuid not null references auth.users(id) on delete cascade,
+  label text,
+  category public.garment_category not null default 'tshirt',
   chest_width_cm numeric(5,2) not null,
   hem_width_cm numeric(5,2),
   shoulder_width_cm numeric(5,2),
@@ -38,6 +44,9 @@ create table if not exists public.garments (
   image_path text,
   created_at timestamptz not null default now()
 );
+
+alter table public.garments add column if not exists label text;
+alter table public.garments add column if not exists category public.garment_category not null default 'tshirt';
 
 create table if not exists public.tryon_jobs (
   id uuid primary key default gen_random_uuid(),

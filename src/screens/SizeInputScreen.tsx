@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -11,11 +11,13 @@ import {
   View,
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as ImagePicker from 'expo-image-picker';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   ArrowLeft,
   Check,
   RefreshCw,
+  ScanLine,
   SlidersHorizontal,
   Sparkles,
 } from 'lucide-react-native';
@@ -25,23 +27,30 @@ import {
   BodyMeasurements,
   buildTryOnPrompt,
   calculateFit,
+  GarmentCategory,
   GarmentMeasurements,
   StretchType,
 } from '../utils/estimator';
 import {
+  AiBodyEstimate,
+  analyzeGarmentFromPhoto,
+  CATEGORY_SIZE_PRESETS,
   estimateBodyMeasurementsFromPhoto,
-  GARMENT_SIZE_PRESETS,
+  extractSizeChartFromImage,
   GarmentSizePreset,
+  recommendBestGarmentSize,
 } from '../utils/bodyScannerAi';
 import { useAuth } from '../context/AuthContext';
 import {
   addLocalClosetGarment,
   addLocalClosetResult,
+  getUserProfileLocal,
   saveUserProfileLocal,
 } from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { generateVirtualTryOn, uploadPhotoToSupabase } from '../utils/tryonApi';
-import { CircleButton, Pill, TopBar } from '../components/ui';
+import { PRIVACY_CONSENT_KEY } from './RegisterScreen';
+import { CircleButton, Pill, SegmentedControl, TopBar } from '../components/ui';
 import { theme } from '../theme';
 
 type Props = NativeStackScreenProps<TryOnStackParamList, 'SizeInput'>;
@@ -67,11 +76,23 @@ export default function SizeInputScreen({ route, navigation }: Props) {
 
   const [scanningBody, setScanningBody] = useState(true);
   const [aiBodyType, setAiBodyType] = useState('Proporsional');
+  const [aiSource, setAiSource] = useState<AiBodyEstimate['source']>(
+    'frame-anthropometry'
+  );
   const [showManualBody, setShowManualBody] = useState(false);
 
-  const [selectedSizePreset, setSelectedSizePreset] = useState<
-    GarmentSizePreset['size'] | null
-  >(garmentPreset ? null : 'L');
+  const [category, setCategory] = useState<GarmentCategory>(
+    garmentPreset?.category ?? 'tshirt'
+  );
+  const [sizePresets, setSizePresets] = useState<GarmentSizePreset[]>(
+    CATEGORY_SIZE_PRESETS[garmentPreset?.category ?? 'tshirt']
+  );
+  const [scanningChart, setScanningChart] = useState(false);
+  const [garmentLabel, setGarmentLabel] = useState(garmentPreset?.label ?? '');
+
+  const [selectedSizePreset, setSelectedSizePreset] = useState<string | null>(
+    garmentPreset ? null : 'L'
+  );
 
   const [chestWidthCm, setChestWidthCm] = useState(
     garmentPreset?.chest_width_cm != null ? String(garmentPreset.chest_width_cm) : '54'
@@ -104,6 +125,7 @@ export default function SizeInputScreen({ route, navigation }: Props) {
       setHeightCm(String(est.height_cm));
       setWeightKg(String(est.weight_kg));
       setAiBodyType(est.body_type);
+      setAiSource(est.source);
     } catch {
       // Tetap gunakan nilai default apabila pembacaan gagal
     } finally {
@@ -112,16 +134,180 @@ export default function SizeInputScreen({ route, navigation }: Props) {
   }, [personPhotoUri]);
 
   useEffect(() => {
-    // Otomatis pindai ukuran tubuh dari foto saat layar dibuka
-    runAiBodyScan();
-  }, [runAiBodyScan]);
+    let active = true;
 
-  const applyGarmentPreset = (preset: GarmentSizePreset) => {
+    const loadSavedOrScan = async () => {
+      setScanningBody(true);
+      let savedData: {
+        chest_cm?: number | null;
+        shoulder_cm?: number | null;
+        waist_cm?: number | null;
+        height_cm?: number | null;
+        weight_kg?: number | null;
+      } | null = null;
+
+      if (session && user && !isDemo && isSupabaseConfigured) {
+        try {
+          const { data } = await supabase
+            .from('profiles')
+            .select('chest_cm, shoulder_cm, waist_cm, height_cm, weight_kg')
+            .eq('id', user.id)
+            .maybeSingle();
+          if (data && data.chest_cm != null) {
+            savedData = data;
+          }
+        } catch {}
+      }
+
+      if (!savedData && user && !isDemo) {
+        const localProf = await getUserProfileLocal(user.id);
+        if (localProf && localProf.chest_cm != null) {
+          savedData = localProf;
+        }
+      }
+
+      if (!savedData) {
+        try {
+          const cached = await AsyncStorage.getItem(STORAGE_KEY);
+          if (cached) {
+            const parsed = JSON.parse(cached);
+            if (parsed?.chest_cm != null) {
+              savedData = parsed;
+            }
+          }
+        } catch {}
+      }
+
+      if (active && savedData && savedData.chest_cm != null) {
+        setChestCm(String(savedData.chest_cm));
+        if (savedData.shoulder_cm != null) setShoulderCm(String(savedData.shoulder_cm));
+        if (savedData.waist_cm != null) setWaistCm(String(savedData.waist_cm));
+        if (savedData.height_cm != null) setHeightCm(String(savedData.height_cm));
+        if (savedData.weight_kg != null) setWeightKg(String(savedData.weight_kg));
+        setAiBodyType('Profil Tersimpan');
+        setAiSource('saved-profile');
+        setScanningBody(false);
+        return;
+      }
+
+      if (active) {
+        await runAiBodyScan();
+      }
+    };
+
+    loadSavedOrScan();
+
+    return () => {
+      active = false;
+    };
+  }, [session, user, isDemo, runAiBodyScan]);
+
+  const applyGarmentPreset = useCallback((preset: GarmentSizePreset) => {
     setSelectedSizePreset(preset.size);
     setChestWidthCm(String(preset.chest_width));
-    setGarmentShoulderCm(String(preset.shoulder));
+    if (preset.shoulder > 0) {
+      setGarmentShoulderCm(String(preset.shoulder));
+    }
     setHemWidthCm(String(preset.hem_width));
     setLengthCm(String(preset.length));
+  }, []);
+
+  const handleCategoryChange = useCallback(
+    (nextCat: GarmentCategory) => {
+      setCategory(nextCat);
+      const nextPresets = CATEGORY_SIZE_PRESETS[nextCat];
+      setSizePresets(nextPresets);
+      const best = recommendBestGarmentSize(
+        parseFloat(chestCm),
+        stretchType,
+        nextPresets,
+        nextCat,
+        parseFloat(waistCm) || undefined
+      );
+      const chosen = best?.preset ?? nextPresets[2] ?? nextPresets[0];
+      if (chosen) {
+        applyGarmentPreset(chosen);
+      }
+    },
+    [chestCm, waistCm, stretchType, applyGarmentPreset]
+  );
+
+  // Deteksi otomatis kategori, bahan, dan saran nama pakaian baru menggunakan Gemini Vision
+  useEffect(() => {
+    if (garmentPreset) return;
+    let active = true;
+
+    analyzeGarmentFromPhoto(garmentPhotoUri).then((detected) => {
+      if (!active || !detected) return;
+      setStretchType(detected.stretch_type);
+      setGarmentLabel((prev) => prev || detected.suggested_label);
+      if (detected.category !== 'tshirt') {
+        setCategory(detected.category);
+        const nextPresets = CATEGORY_SIZE_PRESETS[detected.category];
+        setSizePresets(nextPresets);
+        const chosen = nextPresets[2] ?? nextPresets[0];
+        if (chosen) {
+          applyGarmentPreset(chosen);
+        }
+      }
+    });
+
+    return () => {
+      active = false;
+    };
+  }, [garmentPhotoUri, garmentPreset, applyGarmentPreset]);
+
+  const recommended = useMemo(
+    () =>
+      recommendBestGarmentSize(
+        parseFloat(chestCm),
+        stretchType,
+        sizePresets,
+        category,
+        parseFloat(waistCm) || undefined
+      ),
+    [chestCm, waistCm, stretchType, sizePresets, category]
+  );
+
+  const handleScanSizeChart = async () => {
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) {
+      Alert.alert(
+        'Izin Diperlukan',
+        'Izinkan akses galeri untuk memilih screenshot tabel ukuran (size chart).'
+      );
+      return;
+    }
+
+    const picked = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.85,
+    });
+
+    if (picked.canceled || !picked.assets[0]?.uri) return;
+
+    setScanningChart(true);
+    try {
+      const extracted = await extractSizeChartFromImage(picked.assets[0].uri);
+      setSizePresets(extracted);
+      const best = recommendBestGarmentSize(
+        parseFloat(chestCm),
+        stretchType,
+        extracted
+      );
+      const targetPreset = best?.preset ?? extracted[0]!;
+      applyGarmentPreset(targetPreset);
+      Alert.alert(
+        'Size Chart Terbaca',
+        `Berhasil mengekstrak ${extracted.length} ukuran (${extracted.map((e) => e.size).join(', ')}). Ukuran rekomendasi: Size ${targetPreset.size}.`
+      );
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : 'Gagal memindai tabel ukuran.';
+      Alert.alert('Gagal Scan Size Chart', msg);
+    } finally {
+      setScanningChart(false);
+    }
   };
 
   const parseOptional = (val: string): number | undefined => {
@@ -190,9 +376,30 @@ export default function SizeInputScreen({ route, navigation }: Props) {
     if (!Number.isFinite(chest) || chest <= 0 || !Number.isFinite(chestWidth) || chestWidth <= 0) {
       Alert.alert(
         'Data Wajib Belum Valid',
-        'Lingkar dada tubuh dan lebar dada kaos wajib diisi dengan angka lebih dari 0.'
+        'Lingkar dada tubuh dan lebar pakaian wajib diisi dengan angka lebih dari 0.'
       );
       return;
+    }
+
+    const hasConsent = await AsyncStorage.getItem(PRIVACY_CONSENT_KEY).catch(() => null);
+    if (hasConsent !== 'true') {
+      const accepted = await new Promise<boolean>((resolve) => {
+        Alert.alert(
+          'Persetujuan Privasi AI Try-On',
+          'Untuk memproses simulasi Virtual Try-On, foto tubuh dan foto pakaian akan dikirim ke layanan pemrosesan AI. Anda dapat menghapus seluruh data kapan saja melalui tab Profil.',
+          [
+            { text: 'Batal', style: 'cancel', onPress: () => resolve(false) },
+            {
+              text: 'Setuju & Lanjutkan',
+              onPress: () => {
+                AsyncStorage.setItem(PRIVACY_CONSENT_KEY, 'true').catch(() => {});
+                resolve(true);
+              },
+            },
+          ]
+        );
+      });
+      if (!accepted) return;
     }
 
     const body: BodyMeasurements = {
@@ -204,15 +411,16 @@ export default function SizeInputScreen({ route, navigation }: Props) {
     };
 
     const garment: GarmentMeasurements = {
+      category,
       chest_width: chestWidth,
       hem_width: parseOptional(hemWidthCm),
-      shoulder: parseOptional(garmentShoulderCm),
+      shoulder: category === 'bottoms' ? undefined : parseOptional(garmentShoulderCm),
       length: parseOptional(lengthCm),
       stretch_type: stretchType,
     };
 
     const fitResult = calculateFit(body, garment);
-    const tryOnPrompt = buildTryOnPrompt(fitResult);
+    const tryOnPrompt = buildTryOnPrompt(fitResult, category);
     let createdJobId: string | undefined;
     let resultImageUri: string | undefined;
     let aiError: string | undefined;
@@ -240,9 +448,14 @@ export default function SizeInputScreen({ route, navigation }: Props) {
           garmentPreset?.image_path ?? `${user.id}/garment-${ts}.jpg`;
 
         if (!garmentPreset) {
+          const computedLabel =
+            garmentLabel.trim() ||
+            (selectedSizePreset ? `Size ${selectedSizePreset}` : null);
           await addLocalClosetGarment(user.id, {
             uri: garmentPhotoUri,
             image_path: garmentImagePath,
+            label: computedLabel,
+            category,
             chest_width_cm: garment.chest_width,
             hem_width_cm: garment.hem_width ?? null,
             shoulder_width_cm: garment.shoulder ?? null,
@@ -467,13 +680,19 @@ export default function SizeInputScreen({ route, navigation }: Props) {
                     <Text style={styles.aiBadgeTitle}>
                       {scanningBody
                         ? 'Memindai proporsi tubuh...'
-                        : `AI Body Scan · ${aiBodyType}`}
+                        : aiSource === 'saved-profile'
+                          ? 'Profil Tubuh Tersimpan'
+                          : `AI Body Scan · ${aiBodyType}`}
                     </Text>
                   </View>
                   <Text style={styles.aiScanSub}>
                     {scanningBody
                       ? 'Menganalisis lebar bahu, lingkar dada & pinggang dari foto'
-                      : 'Diperkirakan otomatis dari foto setengah badan Anda'}
+                      : aiSource === 'saved-profile'
+                        ? 'Ketuk tombol putar di kanan untuk scan ulang dari foto baru'
+                        : aiSource === 'gemini-vision'
+                          ? 'Dianalisis langsung oleh Gemini Vision AI dari foto Anda'
+                          : 'Diperkirakan dari proporsi frame setengah badan Anda'}
                   </Text>
                 </View>
                 <Pressable
@@ -525,51 +744,121 @@ export default function SizeInputScreen({ route, navigation }: Props) {
           </View>
         </View>
 
-        {/* 2. Size Chart Kaos (Preset S/M/L/XL/XXL + Detail Datar) */}
+        {/* 2. Kategori & Size Chart Pakaian */}
         <View style={styles.sectionBlock}>
-          <Text style={styles.groupTitle}>Pilih Ukuran Kaos</Text>
+          <Text style={styles.groupTitle}>Kategori Pakaian</Text>
+          <SegmentedControl<GarmentCategory>
+            options={[
+              { label: 'Atasan', value: 'tshirt' },
+              { label: 'Outer / Kemeja', value: 'outerwear' },
+              { label: 'Celana', value: 'bottoms' },
+            ]}
+            value={category}
+            onChange={handleCategoryChange}
+          />
+        </View>
+
+        <View style={styles.sectionBlock}>
+          <View style={styles.sectionHeaderRow}>
+            <Text style={styles.groupTitle}>
+              {category === 'bottoms' ? 'Pilih Ukuran Celana' : 'Pilih Ukuran Pakaian'}
+            </Text>
+            <Pressable
+              onPress={handleScanSizeChart}
+              disabled={scanningChart}
+              style={styles.toggleManualBtn}
+            >
+              {scanningChart ? (
+                <ActivityIndicator size="small" color={theme.colors.inkSoft} />
+              ) : (
+                <ScanLine
+                  size={13}
+                  strokeWidth={2}
+                  color={theme.colors.inkSoft}
+                />
+              )}
+              <Text style={styles.toggleManualText}>
+                {scanningChart ? 'Memindai...' : 'Scan Size Chart'}
+              </Text>
+            </Pressable>
+          </View>
+
+          {recommended ? (
+            <Pressable
+              onPress={() => applyGarmentPreset(recommended.preset)}
+              style={styles.recommendBanner}
+            >
+              <Sparkles size={13} color={theme.colors.ink} strokeWidth={2} />
+              <Text style={styles.recommendText} numberOfLines={1}>
+                Rekomendasi AI: <Text style={styles.recommendStrong}>Size {recommended.preset.size}</Text> ({recommended.fitLabel} · {recommended.easeCm >= 0 ? '+' : ''}{recommended.easeCm} cm)
+              </Text>
+            </Pressable>
+          ) : null}
+
           <ScrollView
             horizontal
             showsHorizontalScrollIndicator={false}
             contentContainerStyle={styles.chipRow}
           >
-            {GARMENT_SIZE_PRESETS.map((preset) => (
-              <Pill
-                key={preset.size}
-                label={`Size ${preset.size} (${preset.chest_width} cm)`}
-                variant={selectedSizePreset === preset.size ? 'chipActive' : 'chip'}
-                onPress={() => applyGarmentPreset(preset)}
-              />
-            ))}
+            {sizePresets.map((preset) => {
+              const isRec = recommended?.preset.size === preset.size;
+              return (
+                <Pill
+                  key={preset.size}
+                  label={`Size ${preset.size} (${preset.chest_width} cm)${isRec ? ' ★' : ''}`}
+                  variant={selectedSizePreset === preset.size ? 'chipActive' : 'chip'}
+                  onPress={() => applyGarmentPreset(preset)}
+                />
+              );
+            })}
           </ScrollView>
+
+          {!garmentPreset ? (
+            <TextInput
+              style={styles.garmentNameInput}
+              placeholder="Nama / merek kaos (opsional, mis. Uniqlo Airism)"
+              placeholderTextColor={theme.colors.muted}
+              value={garmentLabel}
+              onChangeText={setGarmentLabel}
+            />
+          ) : null}
 
           <View style={styles.card}>
             <View style={styles.well}>
               {renderSpecRow(
-                'Lebar Dada *',
+                category === 'bottoms' ? 'Lebar Pinggang *' : 'Lebar Dada *',
                 'cm',
                 chestWidthCm,
                 setChestWidthCm,
                 false,
                 true
               )}
+              {category !== 'bottoms'
+                ? renderSpecRow(
+                    'Lebar Bahu',
+                    'cm',
+                    garmentShoulderCm,
+                    setGarmentShoulderCm,
+                    false,
+                    true
+                  )
+                : null}
               {renderSpecRow(
-                'Lebar Bahu',
-                'cm',
-                garmentShoulderCm,
-                setGarmentShoulderCm,
-                false,
-                true
-              )}
-              {renderSpecRow(
-                'Lebar Bawah',
+                category === 'bottoms' ? 'Lebar Panggul' : 'Lebar Bawah',
                 'cm',
                 hemWidthCm,
                 setHemWidthCm,
                 false,
                 true
               )}
-              {renderSpecRow('Panjang Kaos', 'cm', lengthCm, setLengthCm, true, true)}
+              {renderSpecRow(
+                category === 'bottoms' ? 'Panjang Celana' : 'Panjang Pakaian',
+                'cm',
+                lengthCm,
+                setLengthCm,
+                true,
+                true
+              )}
             </View>
           </View>
         </View>
@@ -800,6 +1089,36 @@ const styles = StyleSheet.create({
   chipRow: {
     gap: 8,
     paddingHorizontal: 2,
+  },
+  recommendBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    backgroundColor: theme.colors.card,
+    paddingVertical: 9,
+    paddingHorizontal: 12,
+    borderRadius: 14,
+    ...theme.shadow,
+  },
+  recommendText: {
+    flex: 1,
+    fontFamily: theme.font,
+    fontSize: 12,
+    color: theme.colors.inkSoft,
+  },
+  recommendStrong: {
+    fontWeight: '700',
+    color: theme.colors.ink,
+  },
+  garmentNameInput: {
+    fontFamily: theme.font,
+    backgroundColor: theme.colors.card,
+    borderRadius: 14,
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    fontSize: 13,
+    color: theme.colors.ink,
+    ...theme.shadow,
   },
   submitBtn: {
     marginTop: 'auto',

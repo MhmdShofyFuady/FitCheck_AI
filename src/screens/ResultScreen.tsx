@@ -1,4 +1,4 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   Alert,
   Image,
@@ -11,7 +11,10 @@ import {
   useWindowDimensions,
   View,
 } from 'react-native';
+import * as Haptics from 'expo-haptics';
 import { LinearGradient } from 'expo-linear-gradient';
+import { Asset, requestPermissionsAsync } from 'expo-media-library';
+import * as Sharing from 'expo-sharing';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import {
   GestureDetector,
@@ -29,15 +32,33 @@ import Animated, {
 import {
   ArrowLeft,
   ChevronDown,
+  Download,
   EllipsisVertical,
   RefreshCw,
+  Share2,
   SlidersHorizontal,
   X,
 } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useAuth } from '../context/AuthContext';
+import { addLocalClosetResult } from '../lib/localAccountStore';
+import { isSupabaseConfigured, supabase } from '../lib/supabase';
 import { TryOnStackParamList } from '../navigation/types';
-import { buildTryOnPrompt, FitLabel, StretchType } from '../utils/estimator';
-import { generateVirtualTryOn } from '../utils/tryonApi';
+import {
+  buildTryOnPrompt,
+  calculateFit,
+  compareGarmentSizes,
+  FitLabel,
+  GarmentMeasurements,
+  StretchType,
+} from '../utils/estimator';
+import { CATEGORY_SIZE_PRESETS } from '../utils/bodyScannerAi';
+import {
+  ensureLocalImageFile,
+  generateVirtualTryOn,
+  uploadPhotoToSupabase,
+} from '../utils/tryonApi';
+import { GarmentCutoutOverlay } from '../components/GarmentCutoutOverlay';
 import { CircleButton, Pill, TopBar } from '../components/ui';
 import { theme } from '../theme';
 
@@ -91,12 +112,37 @@ export default function ResultScreen({ route, navigation }: Props) {
   } = route.params;
 
   const insets = useSafeAreaInsets();
+  const { session, user, isDemo } = useAuth();
   const { width: windowWidth, height: windowHeight } = useWindowDimensions();
-  const verdict = FIT_VERDICT[fitResult.fit_label];
+
+  const [activeGarment, setActiveGarment] =
+    useState<GarmentMeasurements>(garment);
+  const activeFitResult = useMemo(
+    () =>
+      activeGarment === garment
+        ? fitResult
+        : calculateFit(body, activeGarment),
+    [activeGarment, garment, fitResult, body]
+  );
+
+  const activeCategory = activeGarment.category ?? 'tshirt';
+  const verdict = FIT_VERDICT[activeFitResult.fit_label];
+
+  const comparisonRows = useMemo(() => {
+    const presets = CATEGORY_SIZE_PRESETS[activeCategory];
+    return compareGarmentSizes(
+      body,
+      activeGarment.stretch_type,
+      presets,
+      activeCategory
+    );
+  }, [body, activeGarment.stretch_type, activeCategory]);
 
   const [generatedUri, setGeneratedUri] = useState<string | undefined>(resultImageUri);
   const [lastAiError, setLastAiError] = useState<string | undefined>(aiError);
   const [retryingAi, setRetryingAi] = useState(false);
+  const [savingMedia, setSavingMedia] = useState(false);
+  const [sharingMedia, setSharingMedia] = useState(false);
 
   const [selectedSlot, setSelectedSlot] = useState<'result' | 'person' | 'garment'>('result');
   const [displayZoom, setDisplayZoom] = useState(100);
@@ -264,7 +310,7 @@ export default function ResultScreen({ route, navigation }: Props) {
     if (retryingAi) return;
     setRetryingAi(true);
     try {
-      const prompt = buildTryOnPrompt(fitResult);
+      const prompt = buildTryOnPrompt(activeFitResult, activeCategory);
       const outcome = await generateVirtualTryOn({
         personUri: personPhotoUri,
         garmentUri: garmentPhotoUri,
@@ -276,6 +322,30 @@ export default function ResultScreen({ route, navigation }: Props) {
         setGeneratedUri(outcome.resultUrl);
         setLastAiError(undefined);
         setSelectedSlot('result');
+
+        // Simpan otomatis hasil retry AI ke Lemari akun
+        if (user && !isDemo) {
+          await addLocalClosetResult(user.id, outcome.resultUrl).catch(() => {});
+        }
+        if (session && user && !isDemo && isSupabaseConfigured && jobId) {
+          try {
+            const resultStoragePath = `${user.id}/results/${jobId}.jpg`;
+            const uploaded = await uploadPhotoToSupabase(
+              outcome.resultUrl,
+              resultStoragePath
+            );
+            if (uploaded) {
+              await supabase
+                .from('tryon_jobs')
+                .update({
+                  status: 'done',
+                  result_image_path: resultStoragePath,
+                  updated_at: new Date().toISOString(),
+                })
+                .eq('id', jobId);
+            }
+          } catch {}
+        }
       } else {
         setLastAiError(outcome.errorMessage);
         Alert.alert(
@@ -293,7 +363,65 @@ export default function ResultScreen({ route, navigation }: Props) {
     }
   };
 
-  const easePrefix = fitResult.chest_ease_cm >= 0 ? '+' : '';
+  const handleSaveToGallery = async () => {
+    if (savingMedia) return;
+    setSavingMedia(true);
+    try {
+      const perm = await requestPermissionsAsync(true);
+      if (perm.status !== 'granted') {
+        Alert.alert(
+          'Izin Galeri Diperlukan',
+          'Izinkan akses penyimpanan foto agar hasil try-on dapat disimpan ke galeri HP Anda.'
+        );
+        return;
+      }
+
+      const localUri = await ensureLocalImageFile(activeImageUri);
+      await Asset.create(localUri);
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
+      Alert.alert(
+        'Tersimpan di Galeri',
+        'Foto berhasil disimpan ke galeri perangkat Anda (dan tercatat di tab Lemari).',
+        [
+          {
+            text: 'Coba Kaos Lain',
+            onPress: () => navigation.popToTop(),
+          },
+          { text: 'Selesai', style: 'cancel' },
+        ]
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan gambar.';
+      Alert.alert('Gagal Menyimpan', msg);
+    } finally {
+      setSavingMedia(false);
+    }
+  };
+
+  const handleShareResult = async () => {
+    if (sharingMedia) return;
+    setSharingMedia(true);
+    try {
+      const available = await Sharing.isAvailableAsync();
+      if (!available) {
+        Alert.alert('Tidak Didukung', 'Fitur berbagi tidak tersedia di perangkat ini.');
+        return;
+      }
+      const localUri = await ensureLocalImageFile(activeImageUri);
+      await Sharing.shareAsync(localUri, {
+        mimeType: 'image/jpeg',
+        dialogTitle: `FitCheck AI — ${verdict.tag}`,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal membagikan gambar.';
+      Alert.alert('Gagal Membagikan', msg);
+    } finally {
+      setSharingMedia(false);
+    }
+  };
+
+  const easePrefix = activeFitResult.chest_ease_cm >= 0 ? '+' : '';
+  const isBottoms = activeCategory === 'bottoms';
 
   return (
     <View style={styles.screen}>
@@ -306,19 +434,11 @@ export default function ResultScreen({ route, navigation }: Props) {
               resizeMode="cover"
             />
             {isCompositeFallback ? (
-              <View
-                pointerEvents="none"
-                style={[
-                  styles.compositeOverlay,
-                  { transform: [{ scale: verdict.overlayScale }] },
-                ]}
-              >
-                <Image
-                  source={{ uri: garmentPhotoUri }}
-                  style={styles.compositeGarmentImage}
-                  resizeMode="contain"
-                />
-              </View>
+              <GarmentCutoutOverlay
+                garmentUri={garmentPhotoUri}
+                category={activeCategory}
+                scale={verdict.overlayScale}
+              />
             ) : null}
           </Animated.View>
         </View>
@@ -368,7 +488,7 @@ export default function ResultScreen({ route, navigation }: Props) {
       >
         <Text style={styles.fitPinVal}>
           {easePrefix}
-          {fitResult.chest_ease_cm} cm
+          {activeFitResult.chest_ease_cm} cm
         </Text>
         <Text style={styles.fitPinSub}>{verdict.tag}</Text>
       </Pressable>
@@ -390,7 +510,7 @@ export default function ResultScreen({ route, navigation }: Props) {
               }}
             >
               <Text style={styles.aiNoticeText} numberOfLines={1}>
-                Mode Simulasi Komposit · Ketuk Generate AI untuk render penuh
+                Mode Simulasi Siluet · Ketuk Generate AI untuk render penuh
               </Text>
             </Pressable>
             <Pill
@@ -404,7 +524,7 @@ export default function ResultScreen({ route, navigation }: Props) {
 
         <View style={styles.controlsRow}>
           <Pill
-            label={`${verdict.tag} · ${easePrefix}${fitResult.chest_ease_cm} cm`}
+            label={`${verdict.tag} · ${easePrefix}${activeFitResult.chest_ease_cm} cm`}
             icon={SlidersHorizontal}
             onPress={() => setShowFitSheet(true)}
           />
@@ -449,24 +569,24 @@ export default function ResultScreen({ route, navigation }: Props) {
           })}
         </ScrollView>
 
-        <Pill
-          variant="primary"
-          label="Simpan ke koleksi"
-          style={styles.saveCollectionBtn}
-          onPress={() => {
-            Alert.alert(
-              'Tersimpan di Lemari',
-              'Hasil try-on dan spesifikasi kaos telah tersimpan di tab Lemari.',
-              [
-                {
-                  text: 'Coba Kaos Lain',
-                  onPress: () => navigation.popToTop(),
-                },
-                { text: 'Tutup', style: 'cancel' },
-              ]
-            );
-          }}
-        />
+        <View style={styles.bottomActionRow}>
+          <Pill
+            variant="primary"
+            label="Simpan ke Galeri"
+            icon={Download}
+            loading={savingMedia}
+            disabled={savingMedia}
+            style={styles.saveGalleryBtn}
+            onPress={handleSaveToGallery}
+          />
+          <Pill
+            label="Bagikan"
+            icon={Share2}
+            loading={sharingMedia}
+            disabled={sharingMedia}
+            onPress={handleShareResult}
+          />
+        </View>
       </View>
 
       <Modal
@@ -494,32 +614,110 @@ export default function ResultScreen({ route, navigation }: Props) {
 
             <View style={styles.sheetWell}>
               <View style={styles.sheetRow}>
-                <Text style={styles.sheetLabel}>Kelonggaran Dada</Text>
-                <Text style={styles.sheetMeta}>2x Lebar − Dada</Text>
+                <Text style={styles.sheetLabel}>
+                  {isBottoms ? 'Kelonggaran Pinggang' : 'Kelonggaran Dada'}
+                </Text>
+                <Text style={styles.sheetMeta}>
+                  {isBottoms ? '2x Lebar − Pinggang' : '2x Lebar − Dada'}
+                </Text>
                 <Text style={styles.sheetVal}>
                   {easePrefix}
-                  {fitResult.chest_ease_cm} cm
+                  {activeFitResult.chest_ease_cm} cm
                 </Text>
               </View>
               <View style={styles.hairline} />
               <View style={styles.sheetRow}>
-                <Text style={styles.sheetLabel}>Lingkar Kaos</Text>
+                <Text style={styles.sheetLabel}>
+                  {isBottoms ? 'Lingkar Celana' : 'Lingkar Pakaian'}
+                </Text>
                 <Text style={styles.sheetMeta}>
-                  Datar {garment.chest_width} cm · {STRETCH_BADGE[garment.stretch_type]}
+                  Datar {activeGarment.chest_width} cm ·{' '}
+                  {STRETCH_BADGE[activeGarment.stretch_type]}
                 </Text>
-                <Text style={styles.sheetVal}>{2 * garment.chest_width} cm</Text>
+                <Text style={styles.sheetVal}>
+                  {2 * activeGarment.chest_width} cm
+                </Text>
               </View>
               <View style={styles.hairline} />
               <View style={styles.sheetRow}>
-                <Text style={styles.sheetLabel}>Lingkar Dada Anda</Text>
+                <Text style={styles.sheetLabel}>
+                  {isBottoms ? 'Lingkar Pinggang Anda' : 'Lingkar Dada Anda'}
+                </Text>
                 <Text style={styles.sheetMeta}>Ukuran profil</Text>
-                <Text style={styles.sheetVal}>{body.chest} cm</Text>
+                <Text style={styles.sheetVal}>
+                  {isBottoms ? body.waist ?? body.chest - 14 : body.chest} cm
+                </Text>
               </View>
             </View>
 
-            {fitResult.warnings.length > 0 ? (
+            <View style={styles.compareSection}>
+              <Text style={styles.compareHeading}>
+                Perbandingan Ukuran Standar (Ketuk untuk simulasi)
+              </Text>
+              <View style={styles.sheetWell}>
+                {comparisonRows.map((row, idx) => {
+                  const isCurrent =
+                    activeGarment.chest_width === row.preset.chest_width;
+                  const rowPrefix = row.fit.chest_ease_cm >= 0 ? '+' : '';
+                  const tagLabel = FIT_VERDICT[row.fit.fit_label].tag;
+                  return (
+                    <View key={row.preset.size}>
+                      <Pressable
+                        onPress={() => {
+                          Haptics.impactAsync(
+                            Haptics.ImpactFeedbackStyle.Light
+                          ).catch(() => {});
+                          setActiveGarment((prev) => ({
+                            ...prev,
+                            chest_width: row.preset.chest_width,
+                            shoulder:
+                              row.preset.shoulder > 0
+                                ? row.preset.shoulder
+                                : undefined,
+                            hem_width: row.preset.hem_width,
+                            length: row.preset.length,
+                          }));
+                        }}
+                        style={[
+                          styles.compareRow,
+                          isCurrent && styles.compareRowActive,
+                        ]}
+                      >
+                        <Text
+                          style={[
+                            styles.compareSizeText,
+                            isCurrent && styles.compareTextActive,
+                          ]}
+                        >
+                          {row.preset.size}
+                          {row.isRecommended ? ' ★' : ''}
+                        </Text>
+                        <Text style={styles.compareMetaText}>
+                          {row.preset.chest_width} cm
+                        </Text>
+                        <Text style={styles.compareMetaText}>{tagLabel}</Text>
+                        <Text
+                          style={[
+                            styles.compareEaseText,
+                            isCurrent && styles.compareTextActive,
+                          ]}
+                        >
+                          {rowPrefix}
+                          {row.fit.chest_ease_cm} cm
+                        </Text>
+                      </Pressable>
+                      {idx < comparisonRows.length - 1 ? (
+                        <View style={styles.hairline} />
+                      ) : null}
+                    </View>
+                  );
+                })}
+              </View>
+            </View>
+
+            {activeFitResult.warnings.length > 0 ? (
               <View style={styles.warningBox}>
-                {fitResult.warnings.map((w) => (
+                {activeFitResult.warnings.map((w) => (
                   <Text key={w} style={styles.warningText}>
                     Catatan proporsi: {w}
                   </Text>
@@ -714,8 +912,14 @@ const styles = StyleSheet.create({
     fontWeight: '600',
     color: theme.colors.ink,
   },
-  saveCollectionBtn: {
+  bottomActionRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
     marginHorizontal: 16,
+  },
+  saveGalleryBtn: {
+    flex: 1,
   },
   sheetBackdrop: {
     flex: 1,
@@ -790,6 +994,51 @@ const styles = StyleSheet.create({
     backgroundColor: theme.colors.warningBg,
     borderRadius: 14,
     padding: 12,
+  },
+  compareSection: {
+    gap: 6,
+  },
+  compareHeading: {
+    fontFamily: theme.font,
+    fontSize: 12,
+    fontWeight: '600',
+    color: theme.colors.muted,
+    paddingHorizontal: 2,
+  },
+  compareRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingVertical: 10,
+    paddingHorizontal: 14,
+  },
+  compareRowActive: {
+    backgroundColor: 'rgba(44, 44, 46, 0.08)',
+  },
+  compareSizeText: {
+    flex: 1.1,
+    fontFamily: theme.font,
+    fontSize: 13,
+    fontWeight: '600',
+    color: theme.colors.ink,
+  },
+  compareMetaText: {
+    flex: 1,
+    fontFamily: theme.font,
+    fontSize: 12,
+    color: theme.colors.muted,
+  },
+  compareEaseText: {
+    width: 66,
+    textAlign: 'right',
+    fontFamily: theme.font,
+    fontVariant: ['tabular-nums'],
+    fontSize: 13,
+    fontWeight: '700',
+    color: theme.colors.inkSoft,
+  },
+  compareTextActive: {
+    color: theme.colors.ink,
+    fontWeight: '700',
   },
   warningText: {
     fontFamily: theme.font,

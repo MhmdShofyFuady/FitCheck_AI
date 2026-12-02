@@ -4,6 +4,7 @@ import {
   clearActiveLocalAccount,
   getActiveLocalAccount,
   StoredLocalAccount,
+  syncLocalDataToSupabase,
   toSupabaseUserShape,
 } from '../lib/localAccountStore';
 import { isSupabaseConfigured, supabase } from '../lib/supabase';
@@ -78,6 +79,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       listener.subscription.unsubscribe();
     };
   }, []);
+
+  useEffect(() => {
+    if (session?.user) {
+      syncLocalDataToSupabase(session.user).catch(() => {});
+    }
+  }, [session?.user]);
 
   const enterDemoMode = (email = 'demo@fitcheck.ai') => {
     setLocalUser(null);

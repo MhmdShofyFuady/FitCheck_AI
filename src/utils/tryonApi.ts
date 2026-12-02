@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
+import { ImageManipulator, SaveFormat } from 'expo-image-manipulator';
 import { supabase } from '../lib/supabase';
 
 export const HF_TOKEN_STORAGE_KEY = '@fitcheck_hf_token';
@@ -8,6 +9,115 @@ const VTON_SPACES = [
   'https://yisol-idm-vton.hf.space',
   'https://nymbo-virtual-try-on.hf.space',
 ];
+
+function uint8ToBase64(bytes: Uint8Array): string {
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  let result = '';
+  const len = bytes.length;
+  for (let i = 0; i < len; i += 3) {
+    const b0 = bytes[i] ?? 0;
+    const b1 = bytes[i + 1] ?? 0;
+    const b2 = bytes[i + 2] ?? 0;
+    const triplet = (b0 << 16) | (b1 << 8) | b2;
+    result += chars[(triplet >> 18) & 0x3f];
+    result += chars[(triplet >> 12) & 0x3f];
+    result += i + 1 < len ? chars[(triplet >> 6) & 0x3f] : '=';
+    result += i + 2 < len ? chars[triplet & 0x3f] : '=';
+  }
+  return result;
+}
+
+function base64ToUint8(b64: string): Uint8Array {
+  const clean = b64.replace(/[^A-Za-z0-9+/=]/g, '');
+  const chars = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+  const lookup = new Uint8Array(256);
+  for (let i = 0; i < chars.length; i++) {
+    lookup[chars.charCodeAt(i)] = i;
+  }
+  let bufferLength = (clean.length * 3) / 4;
+  if (clean.endsWith('==')) bufferLength -= 2;
+  else if (clean.endsWith('=')) bufferLength -= 1;
+
+  const bytes = new Uint8Array(bufferLength);
+  let p = 0;
+  for (let i = 0; i < clean.length; i += 4) {
+    const e1 = lookup[clean.charCodeAt(i)] ?? 0;
+    const e2 = lookup[clean.charCodeAt(i + 1)] ?? 0;
+    const e3 = lookup[clean.charCodeAt(i + 2)] ?? 0;
+    const e4 = lookup[clean.charCodeAt(i + 3)] ?? 0;
+    bytes[p++] = (e1 << 2) | (e2 >> 4);
+    if (p < bufferLength) bytes[p++] = ((e2 & 15) << 4) | (e3 >> 2);
+    if (p < bufferLength) bytes[p++] = ((e3 & 3) << 6) | (e4 & 63);
+  }
+  return bytes;
+}
+
+async function tryGeminiImageTryOn(
+  personUri: string,
+  garmentUri: string,
+  prompt: string
+): Promise<string | null> {
+  const geminiKey = process.env.EXPO_PUBLIC_GEMINI_API_KEY?.trim();
+  if (!geminiKey) return null;
+
+  try {
+    const [personBytes, garmentBytes] = await Promise.all([
+      readUriBytes(personUri, true),
+      readUriBytes(garmentUri, true),
+    ]);
+
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent?key=${geminiKey}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          contents: [
+            {
+              parts: [
+                {
+                  text: `${prompt} Keep the exact person's face, body pose, and room background from the first image, wearing the garment from the second image realistically.`,
+                },
+                {
+                  inlineData: {
+                    mimeType: 'image/jpeg',
+                    data: uint8ToBase64(personBytes),
+                  },
+                },
+                {
+                  inlineData: {
+                    mimeType: 'image/jpeg',
+                    data: uint8ToBase64(garmentBytes),
+                  },
+                },
+              ],
+            },
+          ],
+          generationConfig: {
+            responseModalities: ['IMAGE', 'TEXT'],
+          },
+        }),
+      }
+    );
+
+    if (!res.ok) return null;
+    const json = await res.json();
+    const parts = json?.candidates?.[0]?.content?.parts ?? [];
+    for (const part of parts) {
+      const b64 = part?.inlineData?.data;
+      if (typeof b64 === 'string' && b64.length > 100) {
+        const outBytes = base64ToUint8(b64);
+        const outFile = new File(
+          new Directory(Paths.cache),
+          `gemini-tryon-${Date.now()}.jpg`
+        );
+        await outFile.write(outBytes);
+        return outFile.uri;
+      }
+    }
+  } catch {}
+  return null;
+}
 
 export interface HfQuotaStatus {
   hasToken: boolean;
@@ -109,10 +219,59 @@ interface GradioFileData {
 }
 
 /**
+ * Mengecilkan dimensi foto kamera beresolusi tinggi ke ukuran optimal (maks 1080px)
+ * agar unggahan ke Gemini Vision, Supabase Storage, dan Hugging Face IDM-VTON jauh lebih cepat.
+ */
+export async function optimizeLocalImageUri(
+  uri: string,
+  maxDimension = 1080
+): Promise<string> {
+  if (!uri || uri.startsWith('http://') || uri.startsWith('https://')) {
+    return uri;
+  }
+  try {
+    const context = ImageManipulator.manipulate(uri, {
+      maxWidth: maxDimension,
+      maxHeight: maxDimension,
+    });
+    const rendered = await context.renderAsync();
+    const saved = await rendered.saveAsync({
+      format: SaveFormat.JPEG,
+      compress: 0.82,
+    });
+    context.release();
+    rendered.release();
+    return saved.uri;
+  } catch {
+    return uri;
+  }
+}
+
+/**
+ * Mengunduh URL gambar remote menjadi file lokal sementara untuk keperluan simpan galeri / share.
+ */
+export async function ensureLocalImageFile(uri: string): Promise<string> {
+  if (!uri.startsWith('http://') && !uri.startsWith('https://')) {
+    return uri;
+  }
+  const destFile = new File(
+    new Directory(Paths.cache),
+    `fitcheck-share-${Date.now()}.jpg`
+  );
+  const downloaded = await File.downloadFileAsync(uri, destFile, {
+    idempotent: true,
+  });
+  return downloaded.uri;
+}
+
+/**
  * Membaca URI gambar (baik `file://` lokal maupun `https://` remote) menjadi `Uint8Array`
  * menggunakan `expo-file-system` `File` yang kompatibel dengan WinterCG `expo/fetch` di Expo SDK 58.
  */
-export async function readUriBytes(uri: string): Promise<Uint8Array> {
+export async function readUriBytes(
+  uri: string,
+  optimize = true
+): Promise<Uint8Array> {
   if (uri.startsWith('http://') || uri.startsWith('https://')) {
     const res = await fetch(uri);
     if (!res.ok) {
@@ -122,11 +281,13 @@ export async function readUriBytes(uri: string): Promise<Uint8Array> {
     return new Uint8Array(buffer);
   }
 
+  const targetUri = optimize ? await optimizeLocalImageUri(uri, 1080) : uri;
+
   try {
-    const localFile = new File(uri);
+    const localFile = new File(targetUri);
     return await localFile.bytes();
   } catch {
-    const res = await fetch(uri);
+    const res = await fetch(targetUri);
     const buffer = await res.arrayBuffer();
     return new Uint8Array(buffer);
   }
@@ -319,10 +480,20 @@ export async function generateVirtualTryOn(params: {
   personStoragePath?: string;
   garmentStoragePath?: string;
 }): Promise<{ resultUrl?: string; errorMessage?: string }> {
+  // 1. Coba Gemini Image Virtual Try-On terlebih dahulu bila kuota gambar tersedia
+  const geminiResult = await tryGeminiImageTryOn(
+    params.personUri,
+    params.garmentUri,
+    params.prompt
+  );
+  if (geminiResult) {
+    return { resultUrl: geminiResult };
+  }
+
   const hfToken = await getEffectiveHfToken();
   let lastError = '';
 
-  // 1. Coba panggil Gradio API langsung pada daftar Space VTON
+  // 2. Panggil Gradio API langsung pada daftar Space VTON
   for (const spaceUrl of VTON_SPACES) {
     for (const prefix of ['/gradio_api', ''] as const) {
       try {

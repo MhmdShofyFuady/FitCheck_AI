@@ -280,7 +280,7 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
             hitSlop={10}
             onPress={clearGarment}
             style={styles.tagRemove}
-            accessibilityLabel="Hapus kaos"
+            accessibilityLabel="Hapus pakaian"
           >
             <X size={11} strokeWidth={3} color={theme.colors.onInk} />
           </Pressable>
@@ -288,7 +288,7 @@ export default function PhotoUploadScreen({ navigation, route }: Props) {
       ) : null}
 
       <View style={[styles.bottomPanel, { paddingBottom: dockSpace }]}>
-        <Text style={styles.panelLabel}>Pilih kaos</Text>
+        <Text style={styles.panelLabel}>Pilih pakaian</Text>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}

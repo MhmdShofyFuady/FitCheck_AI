@@ -6,11 +6,6 @@
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
-    "splash": {
-      "image": "./assets/splash-icon.png",
-      "resizeMode": "contain",
-      "backgroundColor": "#0E2C75"
-    },
     "ios": {
       "supportsTablet": true
     },
@@ -38,7 +33,24 @@
         {
           "cameraPermission": "Izinkan FitCheck AI mengakses kamera untuk menampilkan frame pemandu foto tubuh dan pakaian."
         }
-      ]
+      ],
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "Izinkan FitCheck AI mengakses galeri foto untuk menyimpan hasil virtual try-on.",
+          "savePhotosPermission": "Izinkan FitCheck AI menyimpan foto hasil virtual try-on ke galeri perangkat Anda."
+        }
+      ],
+      "expo-sharing",
+      [
+        "expo-splash-screen",
+        {
+          "image": "./assets/splash-icon.png",
+          "resizeMode": "contain",
+          "backgroundColor": "#0E2C75"
+        }
+      ],
+      "expo-status-bar"
     ]
   }
 }

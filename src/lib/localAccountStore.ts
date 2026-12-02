@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { User } from '@supabase/supabase-js';
 import { Directory, File, Paths } from 'expo-file-system';
-import { StretchType } from '../utils/estimator';
+import { GarmentCategory, StretchType } from '../utils/estimator';
+import { isSupabaseConfigured, supabase } from './supabase';
 
 const ACCOUNTS_KEY = '@fitcheck_registered_accounts_v1';
 const ACTIVE_LOCAL_USER_KEY = '@fitcheck_active_local_user_v1';
@@ -27,11 +28,14 @@ export interface LocalClosetGarment {
   id: string;
   uri: string;
   image_path: string;
+  label?: string | null;
+  category?: GarmentCategory;
   chest_width_cm: number;
   hem_width_cm: number | null;
   shoulder_width_cm: number | null;
   length_cm: number | null;
   stretch_type: StretchType;
+  synced_to_cloud?: boolean;
   created_at: string;
 }
 
@@ -311,6 +315,38 @@ export async function addLocalClosetResult(
   return created;
 }
 
+export async function removeLocalClosetGarment(
+  userId: string,
+  garmentId: string
+): Promise<void> {
+  try {
+    const existing = await getLocalClosetGarments(userId);
+    const target = existing.find((g) => g.id === garmentId);
+    const next = existing.filter((g) => g.id !== garmentId);
+    await AsyncStorage.setItem(garmentsKey(userId), JSON.stringify(next));
+    if (target?.uri && target.uri.startsWith('file://')) {
+      const f = new File(target.uri);
+      if (f.exists) f.delete();
+    }
+  } catch {}
+}
+
+export async function removeLocalClosetResult(
+  userId: string,
+  resultId: string
+): Promise<void> {
+  try {
+    const existing = await getLocalClosetResults(userId);
+    const target = existing.find((r) => r.id === resultId);
+    const next = existing.filter((r) => r.id !== resultId);
+    await AsyncStorage.setItem(resultsKey(userId), JSON.stringify(next));
+    if (target?.uri && target.uri.startsWith('file://')) {
+      const f = new File(target.uri);
+      if (f.exists) f.delete();
+    }
+  } catch {}
+}
+
 export async function clearUserDataLocal(userId: string): Promise<void> {
   try {
     await AsyncStorage.multiRemove([
@@ -323,4 +359,132 @@ export async function clearUserDataLocal(userId: string): Promise<void> {
       userDir.delete();
     }
   } catch {}
+}
+
+/**
+ * Sinkronisasi otomatis profil dan koleksi kaos lokal ke Supabase ketika sesi cloud aktif kembali.
+ */
+export async function syncLocalDataToSupabase(cloudUser: User): Promise<void> {
+  if (!isSupabaseConfigured || !cloudUser?.id) return;
+
+  try {
+    const email = cloudUser.email?.trim().toLowerCase();
+    const map = await readAccountsMap();
+    const previousLocalId = email ? map[email]?.id : undefined;
+    const candidateIds = Array.from(
+      new Set([cloudUser.id, previousLocalId].filter((x): x is string => Boolean(x)))
+    );
+
+    // 1. Sinkronkan ukuran tubuh lokal ke tabel `profiles` jika di cloud masih kosong
+    const { data: cloudProfile } = await supabase
+      .from('profiles')
+      .select('chest_cm, height_cm')
+      .eq('id', cloudUser.id)
+      .maybeSingle();
+
+    if (!cloudProfile || cloudProfile.chest_cm == null) {
+      for (const cid of candidateIds) {
+        const localProf = await getUserProfileLocal(cid);
+        if (localProf && localProf.chest_cm != null) {
+          await supabase.from('profiles').upsert({
+            id: cloudUser.id,
+            chest_cm: localProf.chest_cm,
+            height_cm: localProf.height_cm,
+            weight_kg: localProf.weight_kg,
+            waist_cm: localProf.waist_cm,
+            shoulder_cm: localProf.shoulder_cm,
+            updated_at: new Date().toISOString(),
+          });
+          await saveUserProfileLocal(cloudUser.id, localProf);
+          break;
+        }
+      }
+    }
+
+    // 2. Sinkronkan kaos lokal yang belum terunggah ke Supabase Storage & tabel `garments`
+    const { data: existingCloudGarments } = await supabase
+      .from('garments')
+      .select('image_path')
+      .eq('user_id', cloudUser.id);
+    const cloudPaths = new Set(
+      (existingCloudGarments ?? [])
+        .map((r) => r.image_path as string | null)
+        .filter((p): p is string => Boolean(p))
+    );
+
+    for (const cid of candidateIds) {
+      const localList = await getLocalClosetGarments(cid);
+      let changed = false;
+
+      for (const item of localList) {
+        if (item.synced_to_cloud || (item.image_path && cloudPaths.has(item.image_path))) {
+          if (!item.synced_to_cloud) {
+            item.synced_to_cloud = true;
+            changed = true;
+          }
+          continue;
+        }
+
+        try {
+          let bytes: Uint8Array | null = null;
+          if (item.uri.startsWith('file://')) {
+            const f = new File(item.uri);
+            if (f.exists) {
+              bytes = await f.bytes();
+            }
+          } else if (item.uri.startsWith('http://') || item.uri.startsWith('https://')) {
+            const res = await fetch(item.uri);
+            if (res.ok) {
+              bytes = new Uint8Array(await res.arrayBuffer());
+            }
+          }
+
+          if (!bytes) continue;
+
+          const cloudPath = `${cloudUser.id}/garment-sync-${Date.now()}-${Math.floor(
+            Math.random() * 1000
+          )}.jpg`;
+
+          const { error: upErr } = await supabase.storage
+            .from('tryon-photos')
+            .upload(cloudPath, bytes, {
+              contentType: 'image/jpeg',
+              upsert: true,
+            });
+
+          if (!upErr) {
+            const { error: insErr } = await supabase.from('garments').insert({
+              user_id: cloudUser.id,
+              chest_width_cm: item.chest_width_cm,
+              hem_width_cm: item.hem_width_cm,
+              shoulder_width_cm: item.shoulder_width_cm,
+              length_cm: item.length_cm,
+              stretch_type: item.stretch_type,
+              image_path: cloudPath,
+            });
+
+            if (!insErr) {
+              item.image_path = cloudPath;
+              item.synced_to_cloud = true;
+              cloudPaths.add(cloudPath);
+              changed = true;
+            }
+          }
+        } catch {
+          // Abaikan item yang gagal diunggah, akan dicoba pada sesi berikutnya
+        }
+      }
+
+      if (changed) {
+        await AsyncStorage.setItem(garmentsKey(cid), JSON.stringify(localList));
+        if (cid !== cloudUser.id) {
+          const currentCloudLocal = await getLocalClosetGarments(cloudUser.id);
+          const merged = [...localList, ...currentCloudLocal].slice(0, 60);
+          await AsyncStorage.setItem(garmentsKey(cloudUser.id), JSON.stringify(merged));
+        }
+      }
+    }
+  } catch {
+    // Abaikan jika jaringan putus di tengah sinkronisasi latar belakang
+  }
 }

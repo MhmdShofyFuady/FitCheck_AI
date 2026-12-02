@@ -13,7 +13,7 @@ import {
 } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { ArrowLeft, Eye, EyeOff, UserPlus } from 'lucide-react-native';
+import { ArrowLeft, Check, Eye, EyeOff, UserPlus } from 'lucide-react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { AuthStackParamList } from '../navigation/types';
 import { useAuth } from '../context/AuthContext';
@@ -31,6 +31,7 @@ type Props = NativeStackScreenProps<AuthStackParamList, 'Register'>;
 
 const FC_MONOGRAM = require('../../assets/icon.png');
 const STORAGE_KEY = '@user_profile_measurements';
+export const PRIVACY_CONSENT_KEY = '@fitcheck_privacy_consent_v1';
 
 function formatAuthError(message: string): string {
   const lower = message.toLowerCase();
@@ -63,6 +64,7 @@ export default function RegisterScreen({ navigation }: Props) {
   // Opsional: ukuran tubuh awal agar langsung tersimpan saat akun dibuat
   const [heightCm, setHeightCm] = useState('');
   const [chestCm, setChestCm] = useState('');
+  const [agreedPrivacy, setAgreedPrivacy] = useState(true);
 
   const [busy, setBusy] = useState(false);
 
@@ -94,11 +96,19 @@ export default function RegisterScreen({ navigation }: Props) {
       Alert.alert('Password Tidak Cocok', 'Konfirmasi password harus sama dengan password.');
       return false;
     }
+    if (!agreedPrivacy) {
+      Alert.alert(
+        'Persetujuan Privasi Diperlukan',
+        'Centang persetujuan pemrosesan foto & ukuran tubuh terlebih dahulu.'
+      );
+      return false;
+    }
     return true;
   };
 
   const handleRegister = async () => {
     if (!validate()) return;
+    await AsyncStorage.setItem(PRIVACY_CONSENT_KEY, 'true').catch(() => {});
 
     const trimmedName = fullName.trim();
     const trimmedEmail = email.trim().toLowerCase();
@@ -420,6 +430,27 @@ export default function RegisterScreen({ navigation }: Props) {
             </View>
           </View>
 
+          <Pressable
+            onPress={() => setAgreedPrivacy((prev) => !prev)}
+            style={styles.consentRow}
+            accessibilityRole="checkbox"
+            accessibilityState={{ checked: agreedPrivacy }}
+          >
+            <View
+              style={[
+                styles.checkboxBox,
+                agreedPrivacy && styles.checkboxBoxChecked,
+              ]}
+            >
+              {agreedPrivacy ? (
+                <Check size={13} strokeWidth={3} color={theme.colors.onInk} />
+              ) : null}
+            </View>
+            <Text style={styles.consentText}>
+              Saya menyetujui pemrosesan foto tubuh & ukuran pakaian untuk keperluan simulasi AI Try-On (dapat dihapus permanen kapan saja di menu Profil sesuai UU PDP).
+            </Text>
+          </Pressable>
+
           <View style={styles.footerActions}>
             <Pill
               variant="primary"
@@ -581,6 +612,34 @@ const styles = StyleSheet.create({
     lineHeight: 17,
     color: theme.colors.muted,
     paddingHorizontal: 2,
+  },
+  consentRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: 10,
+    paddingHorizontal: 6,
+  },
+  checkboxBox: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1.5,
+    borderColor: theme.colors.muted,
+    backgroundColor: theme.colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: 1,
+  },
+  checkboxBoxChecked: {
+    backgroundColor: theme.colors.ink,
+    borderColor: theme.colors.ink,
+  },
+  consentText: {
+    flex: 1,
+    fontFamily: theme.font,
+    fontSize: 12,
+    lineHeight: 17,
+    color: theme.colors.muted,
   },
   footerActions: {
     marginTop: 'auto',

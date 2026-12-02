@@ -14,8 +14,9 @@ export function SegmentedControl<T extends string>({
   value,
   onChange,
 }: SegmentedControlProps<T>) {
+  const isCompact = options.length >= 3;
   return (
-    <View style={styles.track}>
+    <View style={[styles.track, isCompact && styles.trackFull]}>
       {options.map((opt) => {
         const active = opt.value === value;
         return (
@@ -26,9 +27,22 @@ export function SegmentedControl<T extends string>({
               Haptics.selectionAsync().catch(() => {});
               onChange(opt.value);
             }}
-            style={[styles.segment, active && styles.segmentActive]}
+            style={[
+              styles.segment,
+              isCompact && styles.segmentCompact,
+              active && styles.segmentActive,
+            ]}
           >
-            <Text style={[styles.label, active && styles.labelActive]}>{opt.label}</Text>
+            <Text
+              style={[
+                styles.label,
+                isCompact && styles.labelCompact,
+                active && styles.labelActive,
+              ]}
+              numberOfLines={1}
+            >
+              {opt.label}
+            </Text>
           </Pressable>
         );
       })}
@@ -44,6 +58,9 @@ const styles = StyleSheet.create({
     borderRadius: theme.radius.pill,
     padding: 3,
   },
+  trackFull: {
+    alignSelf: 'stretch',
+  },
   segment: {
     minWidth: 112,
     height: 36,
@@ -51,6 +68,11 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 16,
+  },
+  segmentCompact: {
+    flex: 1,
+    minWidth: 0,
+    paddingHorizontal: 10,
   },
   segmentActive: {
     backgroundColor: theme.colors.card,
@@ -63,8 +85,10 @@ const styles = StyleSheet.create({
     color: theme.colors.muted,
     letterSpacing: -0.2,
   },
+  labelCompact: {
+    fontSize: 13,
+  },
   labelActive: {
     color: theme.colors.ink,
   },
 });
-

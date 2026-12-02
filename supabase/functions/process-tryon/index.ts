@@ -66,56 +66,63 @@ Deno.serve(async (req: Request) => {
       .eq('id', body.job_id)
       .eq('user_id', user.id);
 
-    let resultPath = `${user.id}/results/${body.job_id}-mock.jpg`;
+    let resultPath: string | null = null;
     let signedResultUrl: string | undefined;
+    let inferenceError: string | null = null;
 
     // 2. Integrasi Gratis Hugging Face Spaces ZeroGPU (yisol/IDM-VTON)
     if (body.person_image_path && body.garment_image_path) {
-      const [personDownload, garmentDownload] = await Promise.all([
-        supabase.storage.from('tryon-photos').download(body.person_image_path),
-        supabase.storage.from('tryon-photos').download(body.garment_image_path),
-      ]);
-
-      if (personDownload.data && garmentDownload.data) {
-        const app = await Client.connect(
-          'yisol/IDM-VTON',
-          hfToken ? { hf_token: hfToken } : undefined
-        );
-        const prediction = await app.predict('/tryon', [
-          { background: personDownload.data, layers: [], composite: null },
-          garmentDownload.data,
-          body.prompt || 'Short sleeve top',
-          true,
-          false,
-          30,
-          42,
+      try {
+        const [personDownload, garmentDownload] = await Promise.all([
+          supabase.storage.from('tryon-photos').download(body.person_image_path),
+          supabase.storage.from('tryon-photos').download(body.garment_image_path),
         ]);
 
-        const outputUrl = prediction?.data?.[0]?.url;
-        if (outputUrl) {
-          const aiRes = await fetch(outputUrl);
-          if (aiRes.ok) {
-            const outputBlob = await aiRes.blob();
-            resultPath = `${user.id}/results/${body.job_id}.jpg`;
-            await supabase.storage
-              .from('tryon-photos')
-              .upload(resultPath, outputBlob, { contentType: 'image/jpeg', upsert: true });
+        if (personDownload.data && garmentDownload.data) {
+          const app = await Client.connect(
+            'yisol/IDM-VTON',
+            hfToken ? { hf_token: hfToken } : undefined
+          );
+          const prediction = await app.predict('/tryon', [
+            { background: personDownload.data, layers: [], composite: null },
+            garmentDownload.data,
+            body.prompt || 'Short sleeve top',
+            true,
+            true,
+            30,
+            42,
+          ]);
 
-            const { data: signed } = await supabase.storage
-              .from('tryon-photos')
-              .createSignedUrl(resultPath, 3600);
-            signedResultUrl = signed?.signedUrl;
+          const outputUrl = prediction?.data?.[0]?.url;
+          if (outputUrl) {
+            const aiRes = await fetch(outputUrl);
+            if (aiRes.ok) {
+              const outputBlob = await aiRes.blob();
+              resultPath = `${user.id}/results/${body.job_id}.jpg`;
+              await supabase.storage
+                .from('tryon-photos')
+                .upload(resultPath, outputBlob, { contentType: 'image/jpeg', upsert: true });
+
+              const { data: signed } = await supabase.storage
+                .from('tryon-photos')
+                .createSignedUrl(resultPath, 3600);
+              signedResultUrl = signed?.signedUrl;
+            }
           }
         }
+      } catch (aiErr) {
+        inferenceError = aiErr instanceof Error ? aiErr.message : 'IDM-VTON inference failed';
       }
     }
 
-    // 3. Tandai job selesai ('done')
+    // 3. Tandai status job ('done' jika berhasil, 'failed' jika gagal inferensi)
+    const finalStatus = signedResultUrl ? 'done' : 'failed';
     const { data: updatedJob, error: updateError } = await supabase
       .from('tryon_jobs')
       .update({
-        status: 'done',
+        status: finalStatus,
         result_image_path: resultPath,
+        error_message: inferenceError,
         updated_at: new Date().toISOString(),
       })
       .eq('id', body.job_id)
@@ -129,9 +136,12 @@ Deno.serve(async (req: Request) => {
 
     return new Response(
       JSON.stringify({
-        message: signedResultUrl ? 'Try-on processed via IDM-VTON' : 'Try-on processed (mock)',
+        message: signedResultUrl
+          ? 'Try-on processed via IDM-VTON'
+          : inferenceError || 'Try-on failed (GPU busy)',
         job: updatedJob,
         result_url: signedResultUrl,
+        error: inferenceError ?? undefined,
       }),
       {
         status: 200,
